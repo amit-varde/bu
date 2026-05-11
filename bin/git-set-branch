@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/git-set-branch
+# =============================================================================
+#
+# DESCRIPTION: Create/switch branches across repo and submodules
+#   Creates and sets up feature or bug fix branches across the main repository
+#   and all submodules. Automatically creates branches locally if they don't
+#   exist, pushes to remote, and checks out the branch in all repositories.
+#
+# FUNCTIONS:
+#   git_set_branch -f|-b <branch-name>
+#       Creates a prefixed branch (feature/ or bug/) in the main repo and all
+#       submodules. If the branch already exists locally or remotely, it skips
+#       creation and simply checks out the existing branch.
+#
+# ARGUMENTS:
+#   -f <name>    Create/switch to feature/<name> branch
+#   -b <name>    Create/switch to bug/<name> branch
+#
+# EXIT CODES:
+#   0 - Success
+#   1 - Invalid arguments
+#   2 - Failed to create local branch
+#   3 - Failed to push to remote
+#   4 - Failed to checkout branch
+#
+# USAGE:
+#   git-set-branch -f <feature-name>    # Create feature branch
+#   git-set-branch -b <bug-name>        # Create bug fix branch
+#   git-set-branch -h | --help          # Show help
+#
+# EXAMPLES:
+#   # Start a new feature
+#   git-set-branch -f user-authentication
+#   # Creates: feature/user-authentication in main and all submodules
+#
+#   # Start a bug fix
+#   git-set-branch -b fix-login-timeout
+#   # Creates: bug/fix-login-timeout in main and all submodules
+#
+#   # Switch to existing feature branch
+#   git-set-branch -f existing-feature
+#   # Checks out existing branch if already created
+#
+# =============================================================================
+set -euo pipefail
+
+# Source common libraries
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+git_set_branch() {
+    local usage="Usage: git-set-branch -f <branch-name> | -b <branch-name>"
+    local prefix branch
+
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "$usage"
+        info "  -f: feature branch (creates feature/<branch-name>)"
+        info "  -b: bug branch (creates bug/<branch-name>)"
+        return 0
+    fi
+
+    if [[ "${1:-}" == "-f" && -n "${2:-}" ]]; then
+        prefix="feature"
+        branch="$2"
+    elif [[ "${1:-}" == "-b" && -n "${2:-}" ]]; then
+        prefix="bug"
+        branch="$2"
+    else
+        err "$usage"
+        return 1
+    fi
+
+    local full_branch="$prefix/$branch"
+    info "Target branch: $full_branch"
+
+    # Check if branch exists locally; create if missing
+    if git show-ref --verify --quiet "refs/heads/$full_branch"; then
+        info "Branch $full_branch exists locally."
+    else
+        info "Creating local branch $full_branch..."
+        if ! git checkout -b "$full_branch"; then
+            err "Failed to create local branch $full_branch."
+            return 2
+        fi
+    fi
+
+    # Check if branch exists remotely; push if missing
+    if git ls-remote --exit-code --heads origin "$full_branch" &>/dev/null; then
+        info "Branch $full_branch exists on remote."
+    else
+        info "Pushing branch $full_branch to remote..."
+        if ! git push -u origin "$full_branch"; then
+            err "Failed to push branch $full_branch to remote."
+            return 3
+        fi
+    fi
+
+    # Switch to the branch
+    info "Checking out $full_branch..."
+    if ! git checkout "$full_branch"; then
+        err "Failed to checkout $full_branch."
+        return 4
+    fi
+
+    # Submodules
+    local submods
+    submods=$(git config --file .gitmodules --get-regexp path 2>/dev/null | awk '{print $2}' || true)
+    if [[ -n "$submods" ]]; then
+        for sm in $submods; do
+            info "Processing submodule: $sm"
+            (cd "$sm" && \
+                if git show-ref --verify --quiet "refs/heads/$full_branch"; then
+                    info "Submodule $sm: branch $full_branch exists locally."
+                else
+                    info "Submodule $sm: creating local branch $full_branch..."
+                    if ! git checkout -b "$full_branch"; then
+                        err "Submodule $sm: failed to create local branch $full_branch."
+                        exit 2
+                    fi
+                fi
+                if git ls-remote --exit-code --heads origin "$full_branch" &>/dev/null; then
+                    info "Submodule $sm: branch $full_branch exists on remote."
+                else
+                    info "Submodule $sm: pushing branch $full_branch to remote..."
+                    if ! git push -u origin "$full_branch"; then
+                        err "Submodule $sm: failed to push branch $full_branch to remote."
+                        exit 3
+                    fi
+                fi
+                info "Submodule $sm: checking out $full_branch..."
+                if ! git checkout "$full_branch"; then
+                    err "Submodule $sm: failed to checkout $full_branch."
+                    exit 4
+                fi
+            )
+        done
+    fi
+}
+
+# Entry point
+git_set_branch "$@"

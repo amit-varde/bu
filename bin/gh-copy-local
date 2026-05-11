@@ -1,0 +1,313 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/gh-copy-local
+# =============================================================================
+#
+# DESCRIPTION: Copy local repository to destination with rsync
+#   Copies a source repository to a destination directory using rsync while
+#   excluding common build artifacts, virtual environments, and git metadata.
+#   Honors .gitignore patterns from the source repository. Optionally prompts
+#   to include .env.* files (environment configurations).
+#
+# FUNCTIONS:
+#   gh_copy_local [OPTIONS]
+#       Copies source repository to destination using rsync with intelligent
+#       exclusions. Validates paths and provides detailed status messages.
+#
+# OPTIONS:
+#   -s, --source <path>
+#       Source repository path (required)
+#
+#   -d, --destination <path>
+#       Destination path (required)
+#
+#   -e, --env
+#       Include .env.* files in copy (skipped by default, with prompt)
+#
+#   -h, --help
+#       Display this help message
+#
+# FEATURES:
+#   - Uses rsync for efficient incremental copy
+#   - Excludes: .git, .venv, __pycache__, .env.* (unless -e flag)
+#   - Honors .gitignore patterns from source repository
+#   - Validates source/destination paths
+#   - Provides progress feedback with status messages
+#
+# EXIT CODES:
+#   0 - Success
+#   1 - Missing required arguments or invalid paths
+#   2 - Rsync operation failed
+#
+# USAGE:
+#   gh-copy-local --source ./source-repo --destination ./dest-repo
+#   gh-copy-local -s ~/projects/myapp -d ~/backup/myapp -e
+#   gh-copy-local -h
+#
+# EXAMPLES:
+#   # Copy repository, prompt for .env.* files
+#   gh-copy-local --source ./api-service --destination ../backup/api-service
+#
+#   # Copy including .env.* files
+#   gh-copy-local -s ./web-app -d /mnt/backup/web-app --env
+#
+#   # Copy with relative paths
+#   gh-copy-local --source . --destination ../my-repo-backup
+#
+# =============================================================================
+set -euo pipefail
+
+# Source common libraries
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+
+# =============================================================================
+# Constants
+# =============================================================================
+readonly SCRIPT_NAME="$(basename "$0")"
+
+# Standard exclusions (always excluded)
+declare -a STANDARD_EXCLUDES=(
+    ".git"
+    ".gitignore"
+    ".gitattributes"
+    ".venv"
+    "venv"
+    ".env"
+    "__pycache__"
+    "*.pyc"
+    ".pytest_cache"
+    ".tox"
+    "node_modules"
+    ".npm"
+    "dist"
+    "build"
+    "*.egg-info"
+    ".coverage"
+    ".mypy_cache"
+    ".ruff_cache"
+    ".DS_Store"
+    "*.swp"
+    "*.swo"
+    "*~"
+    ".idea"
+    ".vscode/settings.json"
+    ".env.local"
+    ".env.development.local"
+    ".env.test.local"
+    ".env.production.local"
+)
+
+# =============================================================================
+# Variables
+# =============================================================================
+source_path=""
+dest_path=""
+include_env=0
+copy_dotenv_files=0
+
+# =============================================================================
+# Functions
+# =============================================================================
+
+# Display help message
+show_help() {
+    sed -n '2,/^# =/p' "$0" | sed 's/^# //' | sed 's/^#//'
+}
+
+# Validate that source directory exists and is readable
+validate_source() {
+    local src="$1"
+    
+    if [[ ! -d "$src" ]]; then
+        err "Source directory does not exist: $src"
+        return 1
+    fi
+    
+    if [[ ! -r "$src" ]]; then
+        err "Source directory is not readable: $src"
+        return 1
+    fi
+    
+    debug "Source validated: $src"
+    return 0
+}
+
+# Validate destination path (parent must exist)
+validate_destination() {
+    local dest="$1"
+    local dest_parent
+    
+    dest_parent="$(dirname "$dest")"
+    
+    if [[ ! -d "$dest_parent" ]]; then
+        err "Destination parent directory does not exist: $dest_parent"
+        return 1
+    fi
+    
+    if [[ ! -w "$dest_parent" ]]; then
+        err "Destination parent directory is not writable: $dest_parent"
+        return 1
+    fi
+    
+    # Warn if destination already exists
+    if [[ -d "$dest" ]]; then
+        warn "Destination already exists, will sync into it: $dest"
+    fi
+    
+    debug "Destination validated: $dest"
+    return 0
+}
+
+# Prompt user whether to copy .env.* files
+prompt_for_env_files() {
+    if [[ -n ${include_env:-} && $include_env -eq 1 ]]; then
+        copy_dotenv_files=1
+        debug "Including .env.* files (--env flag set)"
+        return
+    fi
+    
+    # Check if any .env.* files exist in source
+    local env_count
+    env_count=$(find "$source_path" -maxdepth 1 -name ".env.*" -type f | wc -l)
+    
+    if [[ $env_count -eq 0 ]]; then
+        debug "No .env.* files found in source"
+        return
+    fi
+    
+    info "Found $env_count .env.* file(s) in source repository"
+    
+    local response
+    read -p "Include .env.* files in copy? (y/n) [n]: " -r response
+    
+    if [[ "$response" =~ ^[Yy]$ ]]; then
+        copy_dotenv_files=1
+        info "Will include .env.* files"
+    else
+        info "Excluding .env.* files"
+    fi
+}
+
+# Execute rsync copy operation
+execute_copy() {
+    local src="$1"
+    local dest="$2"
+    
+    info_bold "Starting copy operation"
+    info "Source:      $src"
+    info "Destination: $dest"
+    info "Options:     rsync with --archive --delete --verbose"
+    
+    # Build filter arguments directly in rsync call
+    # -a: archive mode (recursion, permissions, timestamps, etc.)
+    # -v: verbose
+    # --delete: delete files in dest that don't exist in src
+    local -a rsync_cmd=(rsync -av --delete)
+    
+    # Add standard exclusions
+    local pattern
+    for pattern in "${STANDARD_EXCLUDES[@]}"; do
+        rsync_cmd+=("--exclude=$pattern")
+    done
+    
+    # Add .env.* exclusions if not including env files
+    if [[ $copy_dotenv_files -eq 0 ]]; then
+        rsync_cmd+=("--exclude=.env.*")
+    fi
+    
+    # Parse .gitignore if it exists
+    if [[ -f "$src/.gitignore" ]]; then
+        while IFS= read -r pattern || [[ -n "$pattern" ]]; do
+            # Skip empty lines and comments
+            [[ -z "$pattern" || "$pattern" =~ ^# ]] && continue
+            
+            # Remove trailing whitespace
+            pattern="${pattern%"${pattern##*[! ]}"}"
+            
+            # Add to rsync command
+            rsync_cmd+=("--exclude=$pattern")
+        done < "$src/.gitignore"
+        info "Loaded $(grep -cv '^#\|^$' "$src/.gitignore" 2>/dev/null || echo 0) patterns from .gitignore"
+    fi
+    
+    # Add source and destination
+    rsync_cmd+=("$src/" "$dest")
+    
+    # Execute rsync
+    if "${rsync_cmd[@]}"; then
+        success "Copy completed successfully"
+        return 0
+    else
+        err "Rsync operation failed"
+        return 2
+    fi
+}
+
+# Parse command-line arguments
+parse_arguments() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -s|--source)
+                source_path="$2"
+                shift 2
+                ;;
+            -d|--destination)
+                dest_path="$2"
+                shift 2
+                ;;
+            -e|--env)
+                include_env=1
+                copy_dotenv_files=1
+                shift
+                ;;
+            -h|--help)
+                show_help
+                exit 0
+                ;;
+            *)
+                err "Unknown option: $1"
+                echo "Use --help for usage information" >&2
+                return 1
+                ;;
+        esac
+    done
+}
+
+# Main entry point
+main() {
+    # Parse arguments
+    parse_arguments "$@" || return 1
+    
+    # Validate required arguments
+    if [[ -z "$source_path" || -z "$dest_path" ]]; then
+        err "Missing required arguments: --source and --destination are required"
+        echo "Use --help for usage information" >&2
+        return 1
+    fi
+    
+    # Resolve paths to absolute
+    source_path="$(cd "$source_path" 2>/dev/null && pwd)" || {
+        err "Cannot access source path: $source_path"
+        return 1
+    }
+    
+    dest_path="$(cd "$(dirname "$dest_path")" && pwd)/$(basename "$dest_path")"
+    
+    # Validate paths
+    validate_source "$source_path" || return 1
+    validate_destination "$dest_path" || return 1
+    
+    # Prompt for .env.* files if not specified
+    prompt_for_env_files
+    
+    # Execute copy operation
+    execute_copy "$source_path" "$dest_path"
+}
+
+# =============================================================================
+# Script Execution
+# =============================================================================
+main "$@"

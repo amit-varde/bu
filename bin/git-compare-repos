@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/git-compare-repos
+# =============================================================================
+#
+# DESCRIPTION: Compare submodule versions between two repos
+#   Compares submodule versions between two git repositories. Displays a
+#   colored table showing each submodule's commit hash and timestamp in both
+#   repos, plus the latest version on the remote. Helps identify which repos
+#   have outdated submodules or version mismatches.
+#
+# FUNCTIONS:
+#   compare_repo <path1> <path2>
+#       Compares all submodules between two repositories. Shows commit hash,
+#       timestamp, and whether versions match between repos and remote.
+#
+# ARGUMENTS:
+#   path1    Path to first git repository
+#   path2    Path to second git repository
+#
+# OUTPUT FORMAT:
+#   Module           | Repo1 Version      | Repo2 Version      | Remote Version
+#   libs/foo         | abc123f 2024-01-01 | abc123f 2024-01-01 | abc123f 2024-01-01
+#
+# COLOR CODING:
+#   GREEN  - All versions match or matching pairs match latest
+#   RED    - Version differs from others
+#   YELLOW - Submodule not found in one or both repos
+#
+# EXIT CODES:
+#   0 - Success
+#   1 - Invalid repository path
+#
+# USAGE:
+#   git-compare-repos <repo1-path> <repo2-path>
+#
+# EXAMPLES:
+#   # Compare two project checkouts
+#   git-compare-repos ~/work/project-dev ~/work/project-prod
+#
+#   # Compare with a sibling repo
+#   git-compare-repos ../service-a ../service-b
+#
+#   # Compare current with another
+#   git-compare-repos . ~/work/other-project
+#
+# =============================================================================
+
+# Color codes
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+YELLOW='\033[1;33m'
+WHITE='\033[1;37m'
+NC='\033[0m' # No Color
+
+git_compare_repos() {
+    local path1="$1"
+    local path2="$2"
+
+    # Validate paths
+    if [[ ! -d "$path1/.git" ]]; then
+        echo "Error: $path1 is not a git repository"
+        return 1
+    fi
+
+    if [[ ! -d "$path2/.git" ]]; then
+        echo "Error: $path2 is not a git repository"
+        return 1
+    fi
+
+    local abs_path1=$(realpath "$path1")
+    local abs_path2=$(realpath "$path2")
+
+    # Get list of all submodules from both repos
+    local submodules1=$(cd "$abs_path1" && git config --file .gitmodules --get-regexp path | awk '{print $2}' | sort -u 2>/dev/null)
+    local submodules2=$(cd "$abs_path2" && git config --file .gitmodules --get-regexp path | awk '{print $2}' | sort -u 2>/dev/null)
+
+    # Combine and deduplicate
+    local all_submodules=$(echo -e "$submodules1\n$submodules2" | sort -u)
+
+    if [[ -z "$all_submodules" ]]; then
+        echo "No submodules found in either repository"
+        return 0
+    fi
+
+    local parent1=$(basename "$abs_path1")
+    local parent2=$(basename "$abs_path2")
+
+    echo "Comparing submodules For Repo:"
+    echo " $WHITE $abs_path1$NC"
+    echo " $WHITE $abs_path2$NC"
+    echo "-----------------------------|------------------------------|------------------------------|----------------------"
+    printf "$WHITE%-28s | %-28s | %-28s | %-28s$NC\n" "Module" "$parent1" "$parent2" "Submodule Remote"
+    echo "-----------------------------|------------------------------|------------------------------|----------------------"
+    # Set SSH options to avoid noise and forwarding errors
+    export GIT_SSH_COMMAND="ssh -o ClearAllForwardings=yes -o LogLevel=ERROR"
+
+    # Process each submodule
+    while IFS= read -r submodule; do
+        [[ -z "$submodule" ]] && continue
+
+        # Get version from repo1
+        local hash1=""
+        local ts1=""
+        if cd "$abs_path1" && git config --file .gitmodules --get "submodule.$submodule.path" > /dev/null 2>&1; then
+            hash1=$(cd "$abs_path1" && git ls-tree HEAD "$submodule" | awk '{print $3}')
+            ts1=$(cd "$abs_path1/$submodule" 2>/dev/null && git log -1 --format="%ai" 2>/dev/null | cut -d' ' -f1-2)
+            version1="${hash1:0:7} ${ts1:-N/A}"
+        else
+            version1="NOT_FOUND"
+        fi
+
+        # Get version from repo2
+        local hash2=""
+        local ts2=""
+        if cd "$abs_path2" && git config --file .gitmodules --get "submodule.$submodule.path" > /dev/null 2>&1; then
+            hash2=$(cd "$abs_path2" && git ls-tree HEAD "$submodule" | awk '{print $3}')
+            ts2=$(cd "$abs_path2/$submodule" 2>/dev/null && git log -1 --format="%ai" 2>/dev/null | cut -d' ' -f1-2)
+            version2="${hash2:0:7} ${ts2:-N/A}"
+        else
+            version2="NOT_FOUND"
+        fi
+
+        # Get latest remote version
+        local latest_version=""
+        local remote_hash=""
+        local remote_ts="N/A"
+        
+        if cd "$abs_path1" 2>/dev/null; then
+            local remote_url=$(git config --file .gitmodules --get "submodule.$submodule.url")
+            if [[ -n "$remote_url" ]]; then
+                remote_hash=$(git ls-remote "$remote_url" HEAD 2>/dev/null | awk '{print $1}')
+                if [[ -n "$remote_hash" ]]; then
+                    # Try to find timestamp in local submodule history if available
+                    if cd "$abs_path1/$submodule" 2>/dev/null; then
+                        remote_ts=$(git log -1 --format="%ai" "$remote_hash" 2>/dev/null | cut -d' ' -f1-2)
+                        [[ -z "$remote_ts" ]] && remote_ts="N/A"
+                    fi
+                fi
+            fi
+        fi
+        
+        latest_version="${remote_hash:0:7} ${remote_ts}"
+        [[ -z "$remote_hash" ]] && latest_version="UNKNOWN"
+
+        # Extract only hashes for comparison
+        local h1=${hash1:0:7}
+        local h2=${hash2:0:7}
+        local hl=${remote_hash:0:7}
+
+        # Determine coloring logic
+        local v1_color="$NC"
+        local v2_color="$NC"
+        local latest_color="$NC"
+
+        if [[ "$version1" == "NOT_FOUND" || "$version2" == "NOT_FOUND" || "$latest_version" == "UNKNOWN" ]]; then
+            # Handle missing submodules
+            [[ "$version1" != "NOT_FOUND" ]] && v1_color="$YELLOW"
+            [[ "$version2" != "NOT_FOUND" ]] && v2_color="$YELLOW"
+            [[ "$latest_version" != "UNKNOWN" ]] && latest_color="$YELLOW"
+        else
+            # Compare versions
+            local match_count=0
+            local v1_matches_v2=false
+            local v1_matches_latest=false
+            local v2_matches_latest=false
+
+            if [[ "$h1" == "$h2" && "$h1" != "" ]]; then
+                ((match_count++))
+                v1_matches_v2=true
+            fi
+
+            if [[ "$h1" == "$hl" && "$h1" != "" && "$hl" != "UNKNOWN" ]]; then
+                ((match_count++))
+                v1_matches_latest=true
+            fi
+
+            if [[ "$h2" == "$hl" && "$h2" != "" && "$hl" != "UNKNOWN" ]]; then
+                ((match_count++))
+                v2_matches_latest=true
+            fi
+
+            # Determine colors based on matches
+            if [[ "$v1_matches_v2" == "true" && "$v1_matches_latest" == "true" ]]; then
+                v1_color="$GREEN"; v2_color="$GREEN"; latest_color="$GREEN"
+            elif [[ "$v1_matches_v2" == "true" ]]; then
+                v1_color="$GREEN"; v2_color="$GREEN"; latest_color="$RED"
+            elif [[ "$v1_matches_latest" == "true" ]]; then
+                v1_color="$GREEN"; v2_color="$RED"; latest_color="$GREEN"
+            elif [[ "$v2_matches_latest" == "true" ]]; then
+                v1_color="$RED"; v2_color="$GREEN"; latest_color="$GREEN"
+            else
+                v1_color="$RED"; v2_color="$RED"; latest_color="$RED"
+            fi
+        fi
+
+        # Print formatted output
+        printf "%-28s | " "$submodule"
+        printf "${v1_color}%-28s${NC} | " "$version1"
+        printf "${v2_color}%-28s${NC} | " "$version2"
+        printf "${latest_color}%-28s${NC}\n" "$latest_version"
+
+    done <<< "$all_submodules"
+
+    echo ""
+    echo "Legend:"
+    printf "${GREEN}GREEN${NC} - All versions match or matching pairs match latest\n"
+    printf "${RED}RED${NC} - Version differs from others\n"
+    printf "${YELLOW}YELLOW${NC} - Submodule not found in one or both repos\n"
+}
+
+# Entry point
+git_compare_repos "$@"

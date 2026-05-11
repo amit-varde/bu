@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/gh-auth
+# =============================================================================
+#
+# DESCRIPTION: GitHub SSH Authentication Setup
+#   GitHub SSH Authentication Setup - Converts HTTPS Git remotes to SSH
+#   and configures SSH keys for GitHub authentication.
+#
+# USAGE:
+#   gh-auth [repository_path]
+#
+# ARGUMENTS:
+#   repository_path    Optional path to git repository (default: current dir)
+#
+# EXAMPLES:
+#   gh-auth                    # Setup SSH for current repository
+#   gh-auth ~/projects/myrepo  # Setup SSH for specific repository
+#
+# =============================================================================
+
+set -euo pipefail
+
+# Get script directory
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+# Source logging functions
+
+# Header
+print_header() {
+    info_bold "===================================="
+    info_bold "GitHub SSH Authentication Setup"
+    info_bold "===================================="
+    bu_print
+}
+
+# Check for SSH keys
+check_ssh_keys() {
+    info "Checking for SSH keys..."
+    
+    if [ ! -f ~/.ssh/id_ed25519 ] && [ ! -f ~/.ssh/id_rsa ]; then
+        err "No SSH keys found!"
+        bu_print
+        bu_print "Generate new keys with:"
+        bu_print "  ssh-keygen -t ed25519 -C \"your_email@example.com\""
+        bu_print
+        bu_print "Then add your public key to GitHub:"
+        bu_print "  https://github.com/settings/keys"
+        exit 1
+    fi
+
+    # Determine which key to use
+    local ssh_key key_type
+    if [ -f ~/.ssh/id_ed25519 ]; then
+        ssh_key=~/.ssh/id_ed25519
+        key_type="Ed25519"
+    else
+        ssh_key=~/.ssh/id_rsa
+        key_type="RSA"
+    fi
+
+    success "Found $key_type key at $ssh_key"
+    echo "$ssh_key"
+}
+
+# Add key to SSH agent
+add_ssh_key() {
+    local ssh_key=$1
+    info "Adding SSH key to agent..."
+    ssh-add "$ssh_key" 2>/dev/null || true
+    success "SSH key loaded"
+}
+
+# Test GitHub connection
+test_github_connection() {
+    info "Testing GitHub SSH connection..."
+    if ssh -T git@github.com 2>&1 | grep -q "successfully authenticated"; then
+        success "GitHub SSH connection successful"
+    else
+        warn "GitHub SSH connection test (exit code expected)"
+    fi
+}
+
+# Update remote URL
+update_remote() {
+    local repo_path="${1:-.}"
+    
+    if [ ! -d "$repo_path/.git" ]; then
+        err "Not a Git repository: $repo_path"
+        exit 1
+    fi
+
+    info "Repository: $repo_path"
+    cd "$repo_path"
+
+    # Show current remote
+    bu_print
+    info "Current Git remote:"
+    git remote -v
+    bu_print
+
+    # Get current remote URL
+    local current_url
+    current_url=$(git config --get remote.origin.url)
+
+    # Check if already using SSH
+    if [[ $current_url == git@github.com:* ]]; then
+        success "Already using SSH!"
+        exit 0
+    fi
+
+    # Extract owner and repo from HTTPS URL
+    local owner repo new_url
+    if [[ $current_url =~ https://github.com/([^/]+)/(.+)(\.git)?$ ]]; then
+        owner="${BASH_REMATCH[1]}"
+        repo="${BASH_REMATCH[2]}"
+        repo="${repo%.git}"
+    else
+        err "Could not parse GitHub URL: $current_url"
+        exit 1
+    fi
+
+    new_url="git@github.com:$owner/$repo.git"
+
+    # Confirm change
+    bu_print
+    info "Will update remote to:"
+    bu_print "   FROM: $current_url"
+    bu_print "   TO:   $new_url"
+    bu_print
+
+    read -p "Continue? (y/n) " -n 1 -r
+    bu_print
+
+    if [[ $REPLY =~ ^[Yy]$ ]]; then
+        git remote set-url origin "$new_url"
+        bu_print
+        success "Git remote updated!"
+        bu_print
+        info "New Git remote:"
+        git remote -v
+    else
+        warn "Skipped"
+        exit 0
+    fi
+}
+
+# Main
+gh_auth() {
+    print_header
+    
+    local ssh_key
+    ssh_key=$(check_ssh_keys)
+    add_ssh_key "$ssh_key"
+    test_github_connection
+    update_remote "$@"
+}
+
+gh_auth "$@"

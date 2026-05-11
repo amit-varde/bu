@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/git-clone
+# =============================================================================
+#
+# DESCRIPTION: Clone a repo with all submodules initialized
+#   Clones a repository from the active environment's GitHub over SSH and recursively
+#   initializes all submodules. The active environment is selected by $BU_ENV and the
+#   SSH URL prefix is read from $BU_ENV_GITHUB_SSH_PREFIX (set in the
+#   corresponding $BU/.env.<env> file). The repository is cloned to
+#   ~/work/<repo-name> by default. Creates the ~/work directory if missing.
+#
+# FUNCTIONS:
+#   git_clone <repo-name>
+#       Clones <repo-name> from ${BU_ENV_GITHUB_SSH_PREFIX}<repo-name>.git to
+#       ~/work/<repo-name> and initializes all submodules recursively.
+#       Validates that the target directory doesn't already exist.
+#
+# ARGUMENTS:
+#   repo-name    Name of the repository to clone (without .git extension)
+#                Expands to: ${BU_ENV_GITHUB_SSH_PREFIX}<repo-name>.git
+#
+# EXIT CODES:
+#   0 - Success
+#   1 - Clone failed or target directory exists
+#   2 - Submodule initialization failed (repo cloned but incomplete)
+#
+# USAGE:
+#   git-clone <repo-name>
+#   git-clone -h | --help
+#
+# EXAMPLES:
+#   # Clone a customer project with all submodules
+#   git-clone customer-ethernovia
+#   # Result: ~/work/customer-ethernovia/
+#
+#   # Clone the bu framework itself
+#   git-clone bu
+#   # Result: ~/work/bu/
+#
+#   # Clone and immediately navigate to the project
+#   git-clone my-project && cd ~/work/my-project
+#
+# =============================================================================
+set -euo pipefail
+
+# Source common libraries
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+
+# Source the active environment configuration. $BU_ENV selects which .env.<lc> file
+# to load. git-clone resolves repo names against $BU_ENV_GITHUB_SSH_PREFIX;
+# fail fast if $BU_ENV is unset, the config file is missing, or the prefix
+# is unset for the active environment.
+if [[ -z "${BU_ENV:-}" ]]; then
+    err "BU_ENV is not set — required to resolve repository URL"
+    exit 1
+fi
+_bu_org_lc="$(printf '%s' "$BU_ENV" | tr '[:upper:]' '[:lower:]')"
+_org_file="$PROJECT_ROOT/.env.${_bu_org_lc}"
+if [[ ! -f "$_org_file" ]]; then
+    err "Missing $_org_file (BU_ENV=$BU_ENV) — required to resolve repository URL"
+    exit 1
+fi
+source "$_org_file"
+unset _bu_org_lc _org_file
+if [[ -z "${BU_ENV_GITHUB_SSH_PREFIX:-}" ]]; then
+    err "BU_ENV_GITHUB_SSH_PREFIX not configured for BU_ENV=$BU_ENV"
+    exit 1
+fi
+
+git_clone() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" || $# -eq 0 ]]; then
+        info "Usage: git-clone <repo-name>"
+        info "  Clone a repository (from the active \$BU_ENV) with submodules"
+        info ""
+        info "Arguments:"
+        info "  repo-name: Repository name (expands to \${BU_ENV_GITHUB_SSH_PREFIX}<repo-name>.git)"
+        info ""
+        info "Target: ~/work/<repo-name>"
+        info ""
+        info "Examples:"
+        info "  git-clone customer-ethernovia    # Clone to ~/work/customer-ethernovia"
+        info "  git-clone myproject              # Clone to ~/work/myproject"
+        return 0
+    fi
+
+    local repo_name="$1"
+    local repo_url="${BU_ENV_GITHUB_SSH_PREFIX}${repo_name}.git"
+    local target_dir="$HOME/work/${repo_name}"
+
+    # Create ~/work directory if it doesn't exist
+    if [[ ! -d "$HOME/work" ]]; then
+        info "Creating directory: $HOME/work"
+        if ! mkdir -p "$HOME/work"; then
+            err "Failed to create directory: $HOME/work"
+            return 1
+        fi
+    fi
+
+    # Check if target directory already exists
+    if [[ -d "$target_dir" ]]; then
+        err "Target directory already exists: $target_dir"
+        return 1
+    fi
+
+    info "Cloning repository: $repo_url"
+    info "Target directory: $target_dir"
+
+    # Clone the repository
+    if ! git clone "$repo_url" "$target_dir"; then
+        err "Failed to clone repository: $repo_url"
+        return 1
+    fi
+
+    # Change to the cloned directory
+    cd "$target_dir" || {
+        err "Failed to access cloned directory: $target_dir"
+        return 1
+    }
+
+    # Initialize and update submodules recursively
+    info "Initializing and updating submodules..."
+    if ! git submodule update --init --recursive; then
+        warn "Failed to initialize/update submodules. Repository cloned but submodules may be incomplete."
+        return 2
+    fi
+
+    # Check if any submodules were found
+    local submods
+    submods=$(git config --file .gitmodules --get-regexp path 2>/dev/null | awk '{print $2}')
+    if [[ -n "$submods" ]]; then
+        info "Successfully cloned repository with submodules:"
+        for sm in $submods; do
+            info "  - $sm"
+        done
+    else
+        info "Repository cloned successfully (no submodules found)."
+    fi
+
+    return 0
+}
+
+# Entry point
+git_clone "$@"

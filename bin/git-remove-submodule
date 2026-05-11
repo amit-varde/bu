@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/git-remove-submodule
+# =============================================================================
+#
+# DESCRIPTION: Completely remove a git submodule
+#   Completely removes a git submodule from the repository, cleaning up all
+#   associated configuration and metadata. Handles deinitializing, removing
+#   from index, cleaning .git/modules directory, and removing config entries.
+#
+# FUNCTIONS:
+#   git_remove_submodule <path>
+#       Removes the submodule at the specified path. Deinitializes it first,
+#       then removes from git index, cleans up .git/modules/<path>, and
+#       removes entries from .git/config.
+#
+# ARGUMENTS:
+#   path    Path to the submodule (e.g., libs/envutils, docs/devguides)
+#
+# CLEANUP PERFORMED:
+#   1. git submodule deinit -f <path>
+#   2. git rm -f <path>
+#   3. rm -rf .git/modules/<path>
+#   4. git config --remove-section submodule.<path>
+#
+# EXIT CODES:
+#   0 - Success
+#   1 - Invalid args, submodule not found, or removal failed
+#
+# USAGE:
+#   git-remove-submodule <path>
+#   git-remove-submodule -h | --help
+#
+# EXAMPLES:
+#   # Remove a library submodule
+#   git-remove-submodule libs/envutils
+#
+#   # Remove documentation submodule
+#   git-remove-submodule docs/devguides
+#
+#   # Full workflow
+#   git-remove-submodule libs/old-lib
+#   git commit -m "Remove old-lib submodule"
+#
+# NOTES:
+#   - Remember to commit after removing a submodule
+#   - Path should match exactly as shown in .gitmodules
+#
+# =============================================================================
+set -euo pipefail
+
+# Source common libraries
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+git_remove_submodule() {
+    local usage="Usage: git-remove-submodule <path>"
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "$usage"
+        info "  Removes a submodule entirely (index, .gitmodules, .git/config, worktree)."
+        return 0
+    fi
+
+    if [[ $# -ne 1 ]]; then
+        err "$usage"
+        return 1
+    fi
+
+    local submodule_path="$1"
+
+    # Normalize path (strip trailing slash)
+    submodule_path="${submodule_path%/}"
+
+    # Ensure submodule exists
+    if ! git config --file .gitmodules --get-regexp "^submodule\\..*\\.path$" \
+        | awk '{print $2}' | grep -qx "$submodule_path"; then
+        err "No submodule found at path: $submodule_path"
+        return 1
+    fi
+
+    info "Removing submodule at: $submodule_path"
+
+    # Deinitialize submodule (cleans .git/modules)
+    if git submodule status "$submodule_path" &>/dev/null; then
+        info "Deinitializing submodule..."
+        git submodule deinit -f "$submodule_path" || {
+            err "Failed to deinitialize submodule."
+            return 1
+        }
+    fi
+
+    # Remove submodule from index and working tree
+    info "Removing submodule from git index..."
+    git rm -f "$submodule_path" || {
+        err "Failed to remove submodule from index."
+        return 1
+    }
+
+    # Remove leftover module metadata if present
+    local module_dir=".git/modules/$submodule_path"
+    if [[ -d "$module_dir" ]]; then
+        info "Removing submodule metadata: $module_dir"
+        rm -rf "$module_dir" || {
+            err "Failed to remove $module_dir"
+            return 1
+        }
+    fi
+
+    # Remove leftover config entries
+    info "Cleaning git config entries..."
+    git config --remove-section "submodule.$submodule_path" 2>/dev/null || true
+
+    info "Submodule removed successfully: $submodule_path"
+    info "Remember to commit the changes."
+}
+
+# Entry point
+git_remove_submodule "$@"

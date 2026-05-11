@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/run-py
+# =============================================================================
+#
+# DESCRIPTION: Run Python script with output capture to log file
+#   Executes a Python script and captures both stdout and stderr to a log file
+#   while also displaying output in the terminal. Output is saved to RUN_OUT
+#   environment variable location for later review.
+#
+# FUNCTIONS:
+#   run_py <script.py> [args...]
+#       Runs the specified Python script with arguments using the default
+#       python interpreter. Output is tee'd to both terminal and RUN_OUT file.
+#
+# ARGUMENTS:
+#   script.py    Path to Python script to execute
+#   args...      Optional arguments passed to the Python script
+#
+# ENVIRONMENT VARIABLES:
+#   RUN_OUT            Output file path (default: $PROJECT_WORKSPACE/$USER.run.out
+#                      or /tmp/$USER.run.out if PROJECT_WORKSPACE not set)
+#   PROJECT_WORKSPACE  Base directory for output files (optional)
+#
+# EXIT CODES:
+#   0 - Script executed successfully
+#   1 - No script specified or script not found
+#   * - Exit code from the Python script
+#
+# USAGE:
+#   run-py <script.py> [args...]
+#   run-py -h | --help
+#
+# EXAMPLES:
+#   # Run a Python script
+#   run-py src/main.py
+#
+#   # Run with arguments
+#   run-py src/process.py --input data.csv --output results.json
+#
+#   # Check output after running
+#   run-py src/analyze.py && cat $RUN_OUT
+#
+#   # Custom output location
+#   export RUN_OUT=~/logs/script.log
+#   run-py src/task.py
+#
+# =============================================================================
+set -euo pipefail
+
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+run_py() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "Usage: run-py <script.py> [args...]"
+        info "  Run Python script and save output to RUN_OUT file"
+        return 0
+    fi
+
+    local script_path="${1:-}"
+    if [[ -z "$RUN_OUT" ]]; then
+        export RUN_OUT="${PROJECT_WORKSPACE:-/tmp}/${USER:-user}.run.out"
+    fi
+
+    if [[ -n "$script_path" ]]; then
+        shift
+    fi
+
+    if [[ -z "$script_path" ]]; then
+        err "No Python script specified."
+        return 1
+    elif [[ -f "$script_path" ]]; then
+        info "Running Python script '$script_path' with arguments: $*"
+        # Disable -e around the pipeline so PIPESTATUS is read even on failure.
+        set +e
+        python "$script_path" "$@" 2>&1 | tee "$RUN_OUT"
+        local exit_status=${PIPESTATUS[0]}
+        set -e
+    else
+        err "Python script '$script_path' does not exist."
+        return 1
+    fi
+
+    : "${exit_status:=0}"
+    if [[ $exit_status -eq 0 ]]; then
+        info "Python script executed successfully. Output saved to '$RUN_OUT'."
+    else
+        err "Script failed. Check '$RUN_OUT' for details."
+    fi
+    return $exit_status
+}
+
+export RUN_OUT
+run_py "$@"

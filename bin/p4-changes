@@ -1,0 +1,422 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/p4-changes
+# =============================================================================
+#
+# DESCRIPTION: Generate JSON metadata for Perforce changelists
+#   Generates detailed JSON metadata files for Perforce changelists. For each
+#   changelist, creates a JSON file containing change info, user, client,
+#   timestamps, description, and file details including content hashes.
+#   Processes changes in ascending order (oldest first) for consistent indexing.
+#
+# FUNCTIONS:
+#   main [options] [-- p4_args]
+#       Fetches changelists from Perforce and generates JSON metadata files
+#       with full details including SHA checksums for each file revision.
+#
+# OPTIONS:
+#   --out DIR         Output directory (default: ./changes_meta)
+#   --max N           Maximum number of changelists to process
+#   --algo ALGO       Hash algorithm: sha256, sha1, md5 (default: sha256)
+#   -f, --force       Overwrite existing JSON files
+#   -- p4_args        Arguments passed directly to 'p4 changes'
+#
+# OUTPUT FORMAT (JSON):
+#   {
+#     "change": 12345,
+#     "status": "submitted",
+#     "user": "username",
+#     "client": "client-name",
+#     "time_unix": 1234567890,
+#     "time_iso": "2024-01-15T17:48:00Z",
+#     "description": "Change description",
+#     "files": [
+#       {
+#         "depotFile": "//depot/path/file.py",
+#         "rev": "3",
+#         "action": "edit",
+#         "sha_algo": "sha256",
+#         "sha_sum": "abc123...",
+#         "bytes": 1234
+#       }
+#     ]
+#   }
+#
+# PREREQUISITES:
+#   - p4 command-line client configured and authenticated
+#   - jq for JSON parsing
+#   - Hash tool (sha256sum, shasum, or openssl)
+#
+# EXIT CODES:
+#   0 - Success
+#   1 - Missing dependencies or invalid arguments
+#
+# USAGE:
+#   p4-changes
+#   p4-changes --max 200
+#   p4-changes --algo sha1 -- -s submitted -m 50 //depot/proj/...
+#   p4-changes --out ./meta -f
+#
+# EXAMPLES:
+#   # Generate JSON for all submitted changes
+#   p4-changes
+#
+#   # Process only last 200 changes
+#   p4-changes --max 200
+#
+#   # Use SHA1 instead of SHA256
+#   p4-changes --algo sha1
+#
+#   # Process specific depot path
+#   p4-changes -- -m 100 //depot/myproject/...
+#
+# =============================================================================
+set -euo pipefail
+
+OUT_DIR="./changes_meta"
+MAX=""
+DEFAULT_MAX=1000000  # default fetch limit so we include oldest changes
+ALGO="sha256"
+P4_CHANGES_ARGS=()
+FORCE_OVERWRITE=0
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage:
+  p4_changes.sh [--out DIR] [--max N] [--algo sha256|sha1|md5] [-f] [-- <args passed to p4 changes>]
+
+Defaults:
+  --out  ./changes_meta
+  --algo sha256
+  Process changelists in ascending (oldest → newest) order (uses 'p4 changes -r').
+  Skip existing JSONs unless -f is provided.
+  Fetch up to DEFAULT_MAX changes (default 1,000,000) when --max is not set.
+
+Output naming:
+  Files are named by sequential index starting at 1 (e.g., 1.json, 2.json, 3.json).
+  Index i corresponds to the i-th changelist in ascending order of `p4 changes`.
+
+Examples:
+  p4_changes.sh
+  p4_changes.sh --max 200
+  p4_changes.sh --algo sha1 -- -s submitted -m 50 //depot/proj/...
+  p4_changes.sh -f               # overwrite existing JSONs
+EOF
+}
+
+have_cmd() { command -v "$1" >/dev/null 2>&1; }
+
+json_escape() {
+  # Escapes a string for safe JSON string output.
+  # Reads stdin, writes escaped to stdout (without surrounding quotes).
+  # Handles backslash, quote, tab, CR, LF.
+  local s
+  s="$(cat)"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\t'/\\t}"
+  s="${s//$'\r'/\\r}"
+  s="${s//$'\n'/\\n}"
+  printf '%s' "$s"
+}
+
+iso_from_unix() {
+  local t="$1"
+  # Try GNU date first; if unavailable, fall back to raw unix.
+  if date -u -d "@$t" +"%Y-%m-%dT%H:%M:%SZ" >/dev/null 2>&1; then
+    date -u -d "@$t" +"%Y-%m-%dT%H:%M:%SZ"
+  elif date -u -r "$t" +"%Y-%m-%dT%H:%M:%SZ" >/dev/null 2>&1; then
+    date -u -r "$t" +"%Y-%m-%dT%H:%M:%SZ"
+  else
+    echo ""
+  fi
+}
+
+# Compute digest from stdin for the selected ALGO using available tools.
+# Produces only the hex digest on stdout.
+compute_digest() {
+  case "$ALGO" in
+    sha256)
+      if have_cmd sha256sum; then
+        sha256sum | awk '{print $1}'
+      elif have_cmd shasum; then
+        shasum -a 256 | awk '{print $1}'
+      elif have_cmd openssl; then
+        openssl sha256 -r | awk '{print $1}'
+      else
+        die "No sha256 tool found (need sha256sum, shasum, or openssl)"
+      fi
+      ;;
+    sha1)
+      if have_cmd sha1sum; then
+        sha1sum | awk '{print $1}'
+      elif have_cmd shasum; then
+        # default shasum is SHA1
+        shasum | awk '{print $1}'
+      elif have_cmd openssl; then
+        openssl sha1 -r | awk '{print $1}'
+      else
+        die "No sha1 tool found (need sha1sum, shasum, or openssl)"
+      fi
+      ;;
+    md5)
+      if have_cmd md5sum; then
+        md5sum | awk '{print $1}'
+      elif have_cmd md5; then
+        md5 -q
+      elif have_cmd openssl; then
+        openssl md5 -r | awk '{print $1}'
+      else
+        die "No md5 tool found (need md5sum, md5, or openssl)"
+      fi
+      ;;
+    *)
+      die "Unsupported --algo '$ALGO' (use sha256|sha1|md5)"
+      ;;
+  esac
+}
+
+parse_args() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --out) OUT_DIR="$2"; shift 2 ;;
+      --max) MAX="$2"; shift 2 ;;
+      --algo) ALGO="$2"; shift 2 ;;
+      -f|--force) FORCE_OVERWRITE=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      --)
+        shift
+        P4_CHANGES_ARGS+=("$@")
+        break
+        ;;
+      *)
+        die "Unknown argument: $1 (use --help)"
+        ;;
+    esac
+  done
+}
+
+require_deps() {
+  have_cmd p4 || die "p4 not found in PATH"
+  have_cmd jq || die "jq not found in PATH (required for JSON parsing)"
+  # Ensure at least one hashing backend exists for the selected ALGO
+  case "$ALGO" in
+    sha256)
+      (have_cmd sha256sum || have_cmd shasum || have_cmd openssl) || die "No sha256 tool found (sha256sum/shasum/openssl)"
+      ;;
+    sha1)
+      (have_cmd sha1sum || have_cmd shasum || have_cmd openssl) || die "No sha1 tool found (sha1sum/shasum/openssl)"
+      ;;
+    md5)
+      (have_cmd md5sum || have_cmd md5 || have_cmd openssl) || die "No md5 tool found (md5sum/md5/openssl)"
+      ;;
+    *)
+      die "Unsupported --algo '$ALGO' (use sha256|sha1|md5)"
+      ;;
+  esac
+  have_cmd awk || die "awk not found"
+  have_cmd sed || die "sed not found"
+  have_cmd wc || die "wc not found"
+  have_cmd mktemp || die "mktemp not found"
+}
+
+list_changelists() {
+  # Output changelist numbers in ascending order (oldest → newest), one per line.
+  # Uses -Mj for JSON output (newline-delimited JSON, machine-readable).
+  local p4_args=("$@")
+  
+  # Set defaults if no args provided
+  if [[ ${#p4_args[@]} -eq 0 ]]; then
+    p4_args=("//...@1,now")
+  fi
+  
+  # Ensure -m flag for fetch limit (unless caller provided one)
+  local has_m=0
+  for a in "${p4_args[@]}"; do
+    [[ "$a" == "-m" ]] && has_m=1 && break
+  done
+  if [[ $has_m -eq 0 ]]; then
+    p4_args=(-m "$DEFAULT_MAX" "${p4_args[@]}")
+  fi
+  
+  # p4 -Mj outputs newline-delimited JSON. Extract change numbers from data field.
+  p4 -Mj changes -r "${p4_args[@]}" | jq -r 'select(.data) | .data | match("Change ([0-9]+)") | .captures[0].string'
+}
+
+describe_json() {
+  local cl="$1"
+  p4 -Mj describe -s "$cl"
+}
+
+emit_json_for_change() {
+  local cl="$1"
+  local tmp
+  tmp="$(mktemp)"
+
+  # Metadata variables
+  local change="" user="" client="" status="" time_unix="" time_iso=""
+  local desc=""
+
+  # File arrays (parallel)
+  local depot_files=() revs=() actions=() types=()
+
+  # Parse newline-delimited JSON from p4 -Mj describe -s
+  # Each line is { "data": "...", "level": N }
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    
+    # Extract the data field
+    local data
+    data=$(echo "$line" | jq -r '.data // empty')
+    [[ -z "$data" ]] && continue
+    
+    # Parse change metadata from lines like "Change 160815 by user@client on 2026/01/15 17:48:00"
+    if [[ "$data" =~ ^Change\ ([0-9]+)\ by\ ([^@]+)@([^\ ]+)\ on\ ([0-9]+)/([0-9]+)/([0-9]+)\ ([0-9]+):([0-9]+):([0-9]+) ]]; then
+      change="${BASH_REMATCH[1]}"
+      user="${BASH_REMATCH[2]}"
+      client="${BASH_REMATCH[3]}"
+      # Parse timestamp and convert to unix time
+      local year="${BASH_REMATCH[4]}" month="${BASH_REMATCH[5]}" day="${BASH_REMATCH[6]}"
+      local hour="${BASH_REMATCH[7]}" min="${BASH_REMATCH[8]}" sec="${BASH_REMATCH[9]}"
+      # Use date command to convert to unix timestamp
+      if time_unix=$(TZ=UTC date -j -f "%Y/%m/%d %H:%M:%S" "$year/$month/$day $hour:$min:$sec" +%s 2>/dev/null); then
+        time_iso="$(iso_from_unix "$time_unix")"
+      fi
+    fi
+    
+    # Parse status line (appears after metadata)
+    if [[ "$data" =~ ^Status:\ (.+)$ ]]; then
+      status="${BASH_REMATCH[1]}"
+    fi
+    
+    # Parse description - accumulate until we hit "Affected files"
+    if [[ "$data" == "Affected files ..."* ]]; then
+      break
+    fi
+    if [[ -n "$change" && -z "$status" ]]; then
+      # We're in description section (after change line, before status/affected files)
+      if [[ "$data" != "Change "* ]] && [[ "$data" != "Status:"* ]]; then
+        # Trim leading/trailing whitespace from description lines
+        data=$(echo "$data" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+        [[ -n "$data" ]] && desc="${desc}${data}
+"
+      fi
+    fi
+    
+    # Parse file lines like "//path/to/file#4 edit"
+    if [[ "$data" =~ ^(//.+)#([0-9]+)\ ([a-z]+)$ ]]; then
+      local df="${BASH_REMATCH[1]}"
+      local rev="${BASH_REMATCH[2]}"
+      local act="${BASH_REMATCH[3]}"
+      depot_files+=("$df")
+      revs+=("$rev")
+      actions+=("$act")
+      types+=("")  # type not easily available from describe output
+    fi
+  done < <(describe_json "$cl")
+
+  [[ -n "$change" ]] || change="$cl"
+  # Remove trailing newline from description
+  desc="${desc%$'\n'}"
+
+  # Begin JSON
+  {
+    echo "{"
+    echo "  \"change\": $change,"
+    echo "  \"status\": \"$(printf '%s' "$status" | json_escape)\","
+    echo "  \"user\": \"$(printf '%s' "$user" | json_escape)\","
+    echo "  \"client\": \"$(printf '%s' "$client" | json_escape)\","
+    if [[ -n "$time_unix" ]]; then
+      echo "  \"time_unix\": $time_unix,"
+    else
+      echo "  \"time_unix\": null,"
+    fi
+    if [[ -n "$time_iso" ]]; then
+      echo "  \"time_iso\": \"$(printf '%s' "$time_iso" | json_escape)\","
+    else
+      echo "  \"time_iso\": null,"
+    fi
+    echo "  \"description\": \"$(printf '%s' "$desc" | json_escape)\","
+    echo "  \"files\": ["
+
+    local n="${#depot_files[@]}"
+    local i
+
+    for ((i=0; i<n; i++)); do
+      local df="${depot_files[$i]}"
+      local rv="${revs[$i]}"
+      local act="${actions[$i]}"
+      local typ="${types[$i]}"
+
+      # Compute hash + size for this exact depotFile#rev
+      local h_tmp s_tmp
+      h_tmp="$(mktemp)"
+      s_tmp="$(mktemp)"
+      if ! p4 print -q "${df}#${rv}" \
+          | tee >( compute_digest >"$h_tmp" ) \
+          | wc -c >"$s_tmp"; then
+        rm -f "$h_tmp" "$s_tmp"
+        die "Failed to p4 print ${df}#${rv} (change $change)"
+      fi
+      local digest bytes
+      digest="$(cat "$h_tmp" 2>/dev/null || true)"
+      bytes="$(tr -d '[:space:]' < "$s_tmp" 2>/dev/null || true)"
+      rm -f "$h_tmp" "$s_tmp"
+
+      # Emit file JSON object
+      echo "    {"
+      echo "      \"depotFile\": \"$(printf '%s' "$df" | json_escape)\","
+      echo "      \"rev\": \"$(printf '%s' "$rv" | json_escape)\","
+      echo "      \"action\": \"$(printf '%s' "$act" | json_escape)\","
+      echo "      \"type\": \"$(printf '%s' "$typ" | json_escape)\","
+      echo "      \"sha_algo\": \"$(printf '%s' "$ALGO" | json_escape)\","
+      echo "      \"sha_sum\": \"$(printf '%s' "$digest" | json_escape)\","
+      if [[ -n "$bytes" ]]; then
+        echo "      \"bytes\": $bytes"
+      else
+        echo "      \"bytes\": null"
+      fi
+      if [[ $i -lt $((n-1)) ]]; then
+        echo "    },"
+      else
+        echo "    }"
+      fi
+    done
+
+    echo "  ]"
+    echo "}"
+  } > "$tmp"
+
+  mkdir -p "$OUT_DIR"
+  mv -f "$tmp" "$OUT_DIR/${change}.json"
+}
+
+main() {
+  parse_args "$@"
+  require_deps
+
+  mkdir -p "$OUT_DIR"
+
+  local cls=()
+  while IFS= read -r cl; do
+    [[ -n "$cl" ]] && cls+=("$cl")
+  done < <(list_changelists ${P4_CHANGES_ARGS[@]:-})
+
+  if [[ ${#cls[@]} -eq 0 ]]; then
+    echo "No changelists found from: p4 changes ${P4_CHANGES_ARGS[*]:-}" >&2
+    exit 0
+  fi
+
+  local processed=0
+  for cl in "${cls[@]}"; do
+    if [[ -n "$MAX" ]] && (( processed >= MAX )); then break; fi
+    emit_json_for_change "$cl"
+    processed=$(( processed + 1 ))
+  done
+
+  echo "Wrote $processed JSON files to: $OUT_DIR" >&2
+}
+
+main "$@"

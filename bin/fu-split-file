@@ -1,0 +1,269 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/fu-split-file
+# =============================================================================
+#
+# DESCRIPTION: Split text files into smaller chunks at line boundaries
+#   Splits text files into smaller chunks at line boundaries. Ensures each split
+#   file contains only complete lines (no partial lines), rounding down the file
+#   size if necessary. Output files are numbered sequentially.
+#
+# FUNCTIONS:
+#   fu_split_file -f <filename> --size <size> [-out <dir>]
+#       Splits the specified file into chunks of approximately the given size.
+#       For text files, splits occur only at line boundaries.
+#
+# ARGUMENTS:
+#   -f, --file <filename>   File to split (required)
+#   --size <size>           Target size per split file (e.g., 10MB, 2GB)
+#                           Supports: KB, MB, GB suffixes
+#   -out <dir>              Output directory for split files (optional)
+#                           Default: SPLITS_<basename> in current directory
+#
+# EXIT CODES:
+#   0 - Success
+#   1 - Invalid arguments or missing file
+#   2 - File processing error
+#
+# USAGE:
+#   fu-split-file -f data.txt --size 10MB
+#   fu-split-file -f data.txt --size 5MB -out ./output
+#   fu-split-file --file large.txt --size 2GB -out /tmp/splits
+#
+# EXAMPLES:
+#   # Split a log file into 50MB chunks
+#   fu-split-file -f app.log --size 50MB
+#
+#   # Split and specify output directory
+#   fu-split-file -f data.txt --size 10MB -out ./chunks
+#
+#   # Split with gigabyte size
+#   fu-split-file -f bigdata.csv --size 1GB -out /tmp/data_splits
+#
+# =============================================================================
+set -euo pipefail
+
+# Source common libraries
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+fu_split_file() {
+    local input_file=""
+    local size_spec=""
+    local output_dir=""
+    
+    # Parse arguments
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -h|--help)
+                cat << EOF
+Usage: fu-split-file -f <filename> --size <size> [-out <dir>]
+
+Splits text files into smaller chunks at line boundaries.
+
+Arguments:
+  -f, --file <filename>   File to split (required)
+  --size <size>           Target size per file (e.g., 10MB, 2GB)
+  -out <dir>              Output directory (optional)
+                          Default: SPLITS_<basename>
+
+Examples:
+  fu-split-file -f data.txt --size 10MB
+  fu-split-file -f data.txt --size 5MB -out ./output
+EOF
+                return 0
+                ;;
+            -f|--file)
+                input_file="$2"
+                shift 2
+                ;;
+            --size)
+                size_spec="$2"
+                shift 2
+                ;;
+            -out)
+                output_dir="$2"
+                shift 2
+                ;;
+            *)
+                err "Unknown option: $1"
+                warn "Use -h or --help for usage information"
+                return 1
+                ;;
+        esac
+    done
+    
+    # Validate required arguments
+    if [[ -z "$input_file" ]]; then
+        err "Missing required argument: -f <filename>"
+        warn "Use -h or --help for usage information"
+        return 1
+    fi
+    
+    if [[ -z "$size_spec" ]]; then
+        err "Missing required argument: --size <size>"
+        warn "Use -h or --help for usage information"
+        return 1
+    fi
+    
+    if [[ ! -f "$input_file" ]]; then
+        err "File not found: $input_file"
+        return 1
+    fi
+    
+    # Parse size specification to bytes
+    local size_bytes
+    size_bytes=$(parse_size "$size_spec")
+    if [[ $? -ne 0 ]]; then
+        err "Invalid size format: $size_spec"
+        warn "Use format like: 10MB, 2GB, 500KB"
+        return 1
+    fi
+    
+    # Determine output directory
+    local basename
+    basename=$(basename "$input_file")
+    local basename_noext="${basename%.*}"
+    local extension="${basename##*.}"
+    
+    if [[ "$basename" == "$extension" ]]; then
+        # No extension
+        extension=""
+    fi
+    
+    if [[ -z "$output_dir" ]]; then
+        output_dir="SPLITS_${basename}"
+    fi
+    
+    # Create output directory
+    if [[ ! -d "$output_dir" ]]; then
+        mkdir -p "$output_dir"
+        if [[ $? -ne 0 ]]; then
+            err "Failed to create output directory: $output_dir"
+            return 2
+        fi
+    fi
+    
+    info "Splitting file: $input_file"
+    info "Target size: $size_spec ($size_bytes bytes)"
+    info "Output directory: $output_dir"
+    
+    # Split the file
+    if split_at_line_boundary "$input_file" "$size_bytes" "$output_dir" "$basename_noext" "$extension"; then
+        success "File split completed successfully"
+        return 0
+    else
+        err "File splitting failed"
+        return 2
+    fi
+}
+
+parse_size() {
+    local size_spec="$1"
+    local number
+    local unit
+    
+    # Extract number and unit (supports decimal numbers like 3.5)
+    if [[ "$size_spec" =~ ^([0-9]+\.?[0-9]*)([KMG]B?)$ ]]; then
+        number="${BASH_REMATCH[1]}"
+        unit="${BASH_REMATCH[2]}"
+    else
+        return 1
+    fi
+    
+    # Convert to bytes (using bc for decimal support)
+    local bytes
+    # Convert unit to uppercase for case-insensitive matching
+    unit=$(echo "$unit" | tr '[:lower:]' '[:upper:]')
+    
+    case "$unit" in
+        K|KB)
+            bytes=$(echo "$number * 1024" | bc)
+            ;;
+        M|MB)
+            bytes=$(echo "$number * 1024 * 1024" | bc)
+            ;;
+        G|GB)
+            bytes=$(echo "$number * 1024 * 1024 * 1024" | bc)
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+    
+    # Convert to integer (round down)
+    bytes=${bytes%.*}
+    
+    echo "$bytes"
+    return 0
+}
+
+split_at_line_boundary() {
+    local input_file="$1"
+    local target_size="$2"
+    local output_dir="$3"
+    local basename_noext="$4"
+    local extension="$5"
+    
+    local current_size=0
+    local file_num=1
+    local line_count=0
+    local total_lines=0
+    
+    # Determine output filename pattern
+    local output_pattern
+    if [[ -n "$extension" ]]; then
+        output_pattern="${output_dir}/${basename_noext}.%02d.${extension}"
+    else
+        output_pattern="${output_dir}/${basename_noext}.%02d"
+    fi
+    
+    local current_output
+    current_output=$(printf "$output_pattern" "$file_num")
+    
+    # Open first output file
+    > "$current_output"
+    
+    info "Creating: $(basename "$current_output")"
+    
+    # Read file line by line
+    local line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        local line_size=${#line}
+        # Add 1 for newline character
+        line_size=$((line_size + 1))
+        
+        # Check if adding this line would exceed target size
+        if [[ $current_size -gt 0 ]] && [[ $((current_size + line_size)) -gt $target_size ]]; then
+            # Start new file
+            debug "Split at $line_count lines, size: $current_size bytes"
+            total_lines=$((total_lines + line_count))
+            
+            file_num=$((file_num + 1))
+            current_output=$(printf "$output_pattern" "$file_num")
+            > "$current_output"
+            info "Creating: $(basename "$current_output")"
+            
+            current_size=0
+            line_count=0
+        fi
+        
+        # Write line to current output file
+        echo "$line" >> "$current_output"
+        current_size=$((current_size + line_size))
+        line_count=$((line_count + 1))
+    done < "$input_file"
+    
+    total_lines=$((total_lines + line_count))
+    
+    info "Split complete: $file_num files created"
+    info "Total lines processed: $total_lines"
+    
+    return 0
+}
+
+# If executed directly (not sourced), run the function
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    fu_split_file "$@"
+fi

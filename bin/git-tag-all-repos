@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/git-tag-all-repos
+# =============================================================================
+#
+# DESCRIPTION: Create and push tags across repo and submodules
+#   Creates an annotated tag in the main repository and all submodules
+#   recursively, then pushes all tags to their respective remotes. Useful
+#   for creating release tags that span the entire project including
+#   all dependencies.
+#
+# FUNCTIONS:
+#   git_tag_all_repos <tag>
+#       Creates annotated tag with the given name in main repo and all
+#       submodules. Tag message is set to the tag name. Pushes all tags
+#       to origin and verifies the tags were created.
+#
+# ARGUMENTS:
+#   tag    The tag name to create (e.g., v1.0.0, release-2024-01)
+#
+# EXIT CODES:
+#   0 - Success
+#   1 - Missing tag argument or tagging/pushing failed
+#
+# USAGE:
+#   git-tag-all-repos <tag>
+#   git-tag-all-repos -h | --help
+#
+# EXAMPLES:
+#   # Create a version tag
+#   git-tag-all-repos v1.0.0
+#
+#   # Create a release tag
+#   git-tag-all-repos release-2024-01-15
+#
+#   # Tag and verify
+#   git-tag-all-repos v2.0.0
+#   git tag -l           # Verify local tags
+#   git ls-remote --tags # Verify remote tags
+#
+# =============================================================================
+set -euo pipefail
+
+# Source common libraries
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+git_tag_all_repos() {
+    local usage="Usage: git-tag-all-repos <tag>"
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "$usage"
+        info "  Tags main repository and all submodules with the specified tag"
+        info "  Pushes tags to origin for main repo and all submodules"
+        return 0
+    fi
+
+    local TAG="${1:-}"
+    if [[ -z "$TAG" ]]; then
+        err "$usage"
+        return 1
+    fi
+
+    info "Tagging main repo with $TAG..."
+    if ! git tag -a "$TAG" -m "$TAG"; then
+        err "Failed to tag main repository with $TAG"
+        return 1
+    fi
+
+    info "Tagging all submodules recursively with $TAG..."
+    git submodule foreach --recursive "git tag -a '$TAG' -m '$TAG' || echo 'Failed to tag in \$name'"
+
+    info "Pushing tags to origin..."
+    if ! git push origin "$TAG"; then
+        err "Failed to push tag $TAG from main repository"
+        return 1
+    fi
+    git submodule foreach --recursive "git push origin '$TAG' || echo 'Failed to push tag in \$name'"
+
+    info "Verifying tags:"
+    local main_tag
+    main_tag=$(git describe --tags --abbrev=0 2>/dev/null || true)
+    if [[ -n "$main_tag" ]]; then
+        info "Main repo tagged with: $main_tag"
+    else
+        warn "Main repo not tagged?"
+    fi
+    git submodule foreach --recursive "git describe --tags --abbrev=0 2>/dev/null || echo 'No tag in \$name'"
+
+    info "Tag operation completed successfully."
+    return 0
+}
+
+# Entry point
+git_tag_all_repos "$@"

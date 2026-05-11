@@ -1,0 +1,345 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/gh-setup-gpg
+# =============================================================================
+#
+# DESCRIPTION:
+#   Advanced Git Commit Signing Setup with GitHub Integration.
+#   Generates or reuses existing GPG keys, configures Git for GPG signing,
+#   automatically adds the public key to GitHub using the GitHub CLI, and
+#   verifies the setup.
+#
+# USAGE:
+#   gh-setup-gpg
+#
+# PREREQUISITES:
+#   - gpg (gnupg)
+#   - git (configured with user.name and user.email)
+#   - gh (GitHub CLI, authenticated)
+#
+# EXIT CODES:
+#   0 - Setup completed successfully
+#   1 - Missing prerequisite or configuration error
+#
+# =============================================================================
+
+set -euo pipefail
+
+# Get script directory
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+# Source common libraries
+
+# Configuration
+SCRIPT_VERSION="1.0"
+
+header() {
+    bu_print
+    echo -e "${BLUE}$(printf '=%.0s' {1..48})${RESET}"
+    echo -e "${BLUE}$*${RESET}"
+    echo -e "${BLUE}$(printf '=%.0s' {1..48})${RESET}"
+    bu_print
+}
+
+################################################################################
+# Check Prerequisites
+################################################################################
+
+check_prerequisites() {
+    header "Checking Prerequisites"
+
+    # Check GPG
+    if ! command -v gpg &> /dev/null; then
+        err "GPG is not installed"
+        bu_print
+        bu_print "Install GPG:"
+        bu_print "  macOS: brew install gnupg pinentry-mac"
+        bu_print "  Ubuntu: sudo apt-get install gnupg"
+        bu_print "  Fedora: sudo dnf install gnupg"
+        exit 1
+    fi
+    success "GPG installed"
+
+    # Check Git
+    if ! command -v git &> /dev/null; then
+        err "Git is not installed"
+        exit 1
+    fi
+    success "Git installed"
+
+    # Check GitHub CLI
+    if ! command -v gh &> /dev/null; then
+        err "GitHub CLI (gh) is not installed"
+        bu_print
+        bu_print "Install GitHub CLI:"
+        bu_print "  macOS: brew install gh"
+        bu_print "  Ubuntu: sudo apt-get install gh"
+        bu_print "  Windows: choco install gh"
+        bu_print
+        bu_print "Visit: https://cli.github.com"
+        exit 1
+    fi
+    success "GitHub CLI installed"
+
+    # Check GitHub authentication
+    if ! gh auth status &> /dev/null; then
+        err "Not authenticated with GitHub"
+        bu_print
+        bu_print "Run: gh auth login"
+        bu_print "Then run this script again"
+        exit 1
+    fi
+    success "GitHub authenticated"
+
+    # Check Git configuration
+    if [ -z "$(git config --global user.name)" ] || [ -z "$(git config --global user.email)" ]; then
+        err "Git user.name or user.email not configured"
+        bu_print
+        bu_print "Set them with:"
+        bu_print "  git config --global user.name 'Your Name'"
+        bu_print "  git config --global user.email 'your.email@example.com'"
+        exit 1
+    fi
+    success "Git user configured"
+}
+
+################################################################################
+# GPG Key Management
+################################################################################
+
+check_existing_gpg_keys() {
+    header "Checking for Existing GPG Keys"
+
+    KEYS=$(gpg --list-secret-keys --keyid-format=long 2>/dev/null | grep "^sec" || true)
+
+    if [ -z "$KEYS" ]; then
+        return 1  # No keys found
+    else
+        echo "$KEYS"
+        return 0  # Keys found
+    fi
+}
+
+generate_gpg_key() {
+    header "Generating New GPG Key"
+
+    GIT_NAME=$(git config --global user.name)
+    GIT_EMAIL=$(git config --global user.email)
+
+    info "Using Git identity:"
+    info "  Name: $GIT_NAME"
+    info "  Email: $GIT_EMAIL"
+    bu_print
+    info "You will be prompted to:"
+    info "  1. Confirm the name and email"
+    info "  2. Enter a passphrase (for signing commits)"
+    info "  3. Confirm passphrase"
+    bu_print
+    info "Press Enter to continue..."
+    read -r
+
+    gpg --full-generate-key
+
+    success "GPG key generated"
+}
+
+get_gpg_key_id() {
+    GPG_KEY_ID=$(gpg --list-secret-keys --keyid-format=long 2>/dev/null | grep "^sec" | awk '{print $2}' | cut -d'/' -f2 | head -1)
+
+    if [ -z "$GPG_KEY_ID" ]; then
+        err "Could not find GPG key ID"
+        exit 1
+    fi
+
+    echo "$GPG_KEY_ID"
+}
+
+export_public_key() {
+    local key_id=$1
+    gpg --armor --export "$key_id"
+}
+
+################################################################################
+# Git Configuration
+################################################################################
+
+configure_git_signing() {
+    header "Configuring Git Signing"
+
+    local key_id=$1
+
+    # Set signing key
+    git config --global user.signingkey "$key_id"
+    success "Set GPG signing key: $key_id"
+
+    # Enable signing for all commits
+    git config --global commit.gpgsign true
+    success "Enabled automatic commit signing"
+
+    # Optional: Enable tag signing
+    git config --global tag.gpgsign true
+    success "Enabled automatic tag signing"
+}
+
+################################################################################
+# GitHub API Integration
+################################################################################
+
+add_key_to_github() {
+    header "Adding Public Key to GitHub"
+
+    local key_id=$1
+    local public_key=$2
+
+    info "Uploading GPG public key to GitHub..."
+
+    # Use GitHub CLI to add the key
+    if echo "$public_key" | gh gpg-key add -; then
+        success "Public key added to GitHub!"
+        return 0
+    else
+        warn "Failed to add key via GitHub CLI"
+        warn "You may need to add it manually at https://github.com/settings/keys"
+        return 1
+    fi
+}
+
+get_github_username() {
+    gh api user --jq '.login' 2>/dev/null || echo ""
+}
+
+################################################################################
+# Verification
+################################################################################
+
+verify_setup() {
+    header "Verifying Setup"
+
+    local key_id=$1
+    local username=$2
+
+    # Check git configuration
+    CONFIGURED_KEY=$(git config --global user.signingkey)
+    SIGNING_ENABLED=$(git config --global commit.gpgsign)
+
+    if [ "$CONFIGURED_KEY" = "$key_id" ] && [ "$SIGNING_ENABLED" = "true" ]; then
+        success "Git signing configuration verified"
+    else
+        err "Git signing configuration incomplete"
+        return 1
+    fi
+
+    # Show key details
+    info "GPG Key Details:"
+    gpg --list-secret-keys --keyid-format=long "$key_id" | head -3
+
+    info "GitHub Account: $username"
+
+    return 0
+}
+
+test_signing() {
+    header "Testing GPG Signing"
+
+    info "Creating a test commit..."
+
+    # Create test commit
+    if git commit --allow-empty -m "test: verify GPG signing is working"; then
+        success "Test commit created"
+
+        # Check signature
+        if git log -1 --show-signature | grep -q "gpg: Good signature"; then
+            success "GPG signature verified!"
+            return 0
+        else
+            warn "Could not verify GPG signature"
+            info "Run 'git log --show-signature' to check"
+            return 1
+        fi
+    else
+        warn "Could not create test commit"
+        return 1
+    fi
+}
+
+################################################################################
+# Main Script
+################################################################################
+
+main() {
+    echo -e "${BLUE}"
+    cat << "EOF"
+╔════════════════════════════════════════════════════════════════╗
+║                  Setup My GPG - v1.0                           ║
+║         Git Commit Signing with GitHub Integration             ║
+╚════════════════════════════════════════════════════════════════╝
+EOF
+    echo -e "${RESET}"
+
+    # Step 1: Check prerequisites
+    check_prerequisites
+
+    # Step 2: Handle GPG keys
+    if check_existing_gpg_keys > /dev/null 2>&1; then
+        header "Existing GPG Keys Found"
+        check_existing_gpg_keys
+        info "Using existing GPG key"
+    else
+        warn "No GPG keys found"
+        generate_gpg_key
+    fi
+
+    # Step 3: Get key ID
+    GPG_KEY_ID=$(get_gpg_key_id)
+    success "GPG Key ID: $GPG_KEY_ID"
+
+    # Step 4: Configure Git
+    configure_git_signing "$GPG_KEY_ID"
+
+    # Step 5: Add key to GitHub
+    PUBLIC_KEY=$(export_public_key "$GPG_KEY_ID")
+    GITHUB_USER=$(get_github_username)
+
+    if [ -n "$GITHUB_USER" ]; then
+        add_key_to_github "$GPG_KEY_ID" "$PUBLIC_KEY"
+    else
+        warn "Could not determine GitHub username"
+    fi
+
+    # Step 6: Verify setup
+    verify_setup "$GPG_KEY_ID" "$GITHUB_USER"
+
+    # Step 7: Display summary
+    header "Setup Complete!"
+
+    echo -e "${GREEN}Your Git commits are now set up for GPG signing!${RESET}"
+    bu_print
+    bu_print "Key Information:"
+    bu_print "  Key ID: $GPG_KEY_ID"
+    bu_print "  Git User: $(git config --global user.name)"
+    bu_print "  Git Email: $(git config --global user.email)"
+    bu_print "  GitHub User: $GITHUB_USER"
+    bu_print
+    bu_print "What's Next:"
+    bu_print "  1. Your commits will be automatically signed"
+    bu_print "  2. GitHub will show a 'Verified' badge on your commits"
+    bu_print "  3. You'll be prompted for your GPG passphrase on each commit"
+    bu_print
+    bu_print "Optional Enhancements:"
+    bu_print "  • Install GPG Suite for macOS: brew install gpg-suite"
+    bu_print "  • Configure pinentry for password management: brew install pinentry-mac"
+    bu_print
+    bu_print "Useful Commands:"
+    bu_print "  • View your public key: gpg --armor --export $GPG_KEY_ID"
+    bu_print "  • View your secret key ID: gpg --list-secret-keys --keyid-format=long"
+    bu_print "  • Check commit signature: git log --show-signature -1"
+    bu_print "  • Disable signing: git config --global commit.gpgsign false"
+    bu_print
+    bu_print "Documentation: https://docs.github.com/en/authentication/managing-commit-signature-verification"
+    bu_print
+}
+
+# Run main function
+main "$@"

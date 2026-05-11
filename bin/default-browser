@@ -1,0 +1,285 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/default-browser
+# =============================================================================
+#
+# DESCRIPTION: Manage default browser settings. Toggle between Chrome and Choosy,
+#   or set either as the default browser. Uses system defaults and the 
+#   defaultbrowser utility to manage macOS browser preferences.
+#
+# SUBCOMMANDS:
+#   chrome       Set Chrome as the default browser
+#   choosy       Set Choosy as the default browser
+#   toggle|view  Toggle between Chrome and Choosy (default)
+#   current      Show the current default browser
+#   install      Install defaultbrowser utility via homebrew
+#   help         Display this help message
+#
+# EXAMPLES:
+#   default-browser chrome              # Set Chrome as default
+#   default-browser choosy              # Set Choosy as default
+#   default-browser toggle              # Toggle between Chrome and Choosy
+#   default-browser current             # Show current default browser
+#   default-browser install             # Install defaultbrowser utility
+#
+# PREREQUISITES:
+#   - macOS system
+#   - defaultbrowser utility (auto-installable via homebrew)
+#   - homebrew (optional, required for auto-installation)
+#
+# EXIT CODES:
+#   0 - Success
+#   1 - Usage/parameter errors or invalid command
+#   2 - Execution failures (e.g., defaultbrowser not found)
+#
+# =============================================================================
+
+# Source validation (for util_* files)
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    # Script is being executed directly, which is fine for utilities
+    true
+fi
+
+#-----------------------------------------------------------------------------
+# SECTION 1: Environment Verification & Initialization
+#-----------------------------------------------------------------------------
+
+# Logging functions (work with or without bu.sh)
+if ! type info &>/dev/null; then
+    info() { echo "[INFO] $*"; }
+    warn() { echo "[WARN] $*" >&2; }
+    err() { echo "[ERROR] $*" >&2; }
+fi
+
+# Verify we're on macOS
+if [[ "$OSTYPE" != "darwin"* ]]; then
+    err "This utility requires macOS"
+    exit 2
+fi
+
+#-----------------------------------------------------------------------------
+# SECTION 2: Function Definitions
+#-----------------------------------------------------------------------------
+
+browser_get_current() { # Get current default browser for HTTPS
+    local current=""
+    current=$(defaults read ~/Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure LSHandlers 2>/dev/null | \
+        grep -A1 'LSHandlerURLScheme = https' | grep LSHandlerRoleAll | awk -F'"' '{print $2}')
+    
+    if [[ -z "$current" ]]; then
+        echo "unknown"
+        return 1
+    fi
+    
+    echo "$current"
+    return 0
+}
+
+browser_identify() { # Identify browser name from bundle ID
+    local bundle_id="$1"
+    
+    case "$bundle_id" in
+        *chrome*|*google*)
+            echo "Chrome"
+            return 0
+            ;;
+        *choosy*)
+            echo "Choosy"
+            return 0
+            ;;
+        *)
+            echo "$bundle_id"
+            return 1
+            ;;
+    esac
+}
+
+browser_set_chrome() { # Set Chrome as default browser
+    if ! defaultbrowser chrome &>/dev/null; then
+        err "Failed to set Chrome as default browser"
+        return 2
+    fi
+    info "✓ Default browser → Chrome"
+    return 0
+}
+
+browser_set_choosy() { # Set Choosy as default browser
+    if ! defaultbrowser choosy &>/dev/null; then
+        err "Failed to set Choosy as default browser"
+        return 2
+    fi
+    info "✓ Default browser → Choosy"
+    return 0
+}
+
+browser_toggle() { # Toggle between Chrome and Choosy
+    local current
+    current=$(browser_get_current) || {
+        err "Failed to determine current default browser"
+        return 2
+    }
+    
+    if [[ "$current" == *"chrome"* ]]; then
+        browser_set_choosy
+        return $?
+    else
+        browser_set_chrome
+        return $?
+    fi
+}
+
+browser_show_current() { # Display current default browser
+    local bundle_id
+    bundle_id=$(browser_get_current) || {
+        err "Failed to determine current default browser"
+        return 1
+    }
+    
+    local browser_name
+    browser_name=$(browser_identify "$bundle_id") || {
+        warn "Could not identify browser name: $bundle_id"
+    }
+    
+    if [[ -n "$browser_name" ]]; then
+        info "Current default browser: $browser_name ($bundle_id)"
+    else
+        info "Current default browser: $bundle_id"
+    fi
+    return 0
+}
+
+browser_check_and_install() { # Check for defaultbrowser, offer installation if missing
+    if command -v defaultbrowser &>/dev/null; then
+        return 0
+    fi
+    
+    err "defaultbrowser utility not found"
+    
+    # Check if brew is available
+    if ! command -v brew &>/dev/null; then
+        err "homebrew is not installed"
+        info "Install homebrew from: https://brew.sh"
+        info "Then install defaultbrowser with: brew install defaultbrowser"
+        return 2
+    fi
+    
+    # Offer to install via brew
+    info "Would you like to install defaultbrowser via homebrew? (y/n)"
+    read -r response
+    
+    if [[ "$response" == "y" || "$response" == "Y" ]]; then
+        info "Installing defaultbrowser..."
+        if brew install defaultbrowser; then
+            info "✓ defaultbrowser installed successfully"
+            return 0
+        else
+            err "Failed to install defaultbrowser"
+            return 2
+        fi
+    else
+        info "Skipped installation"
+        info "Install manually with: brew install defaultbrowser"
+        return 2
+    fi
+}
+
+browser_install() { # Install defaultbrowser utility
+    if command -v defaultbrowser &>/dev/null; then
+        info "defaultbrowser is already installed"
+        defaultbrowser --version 2>/dev/null || info "(version info not available)"
+        return 0
+    fi
+    
+    if ! command -v brew &>/dev/null; then
+        err "homebrew is not installed"
+        info "Install homebrew from: https://brew.sh"
+        return 2
+    fi
+    
+    info "Installing defaultbrowser via homebrew..."
+    if brew install defaultbrowser; then
+        info "✓ defaultbrowser installed successfully"
+        defaultbrowser --version 2>/dev/null || true
+        return 0
+    else
+        err "Failed to install defaultbrowser"
+        return 2
+    fi
+}
+
+browser_help() { # Display help message
+    cat << 'EOF'
+Default Browser Utility - Manage default browser settings
+
+USAGE:
+  default-browser [COMMAND]
+
+COMMANDS:
+  chrome              Set Chrome as the default browser
+  choosy              Set Choosy as the default browser
+  toggle              Toggle between Chrome and Choosy (default action)
+  current             Show the current default browser
+  install             Install/verify defaultbrowser utility via homebrew
+  help                Display this help message
+
+EXAMPLES:
+  default-browser chrome           # Set Chrome as default
+  default-browser choosy           # Set Choosy as default
+  default-browser toggle           # Toggle between the two
+  default-browser current          # Show current setting
+  default-browser install          # Install defaultbrowser utility
+  default-browser                  # Toggle (same as 'toggle')
+
+EXIT CODES:
+  0 - Success
+  1 - Usage error or invalid command
+  2 - Execution failure
+
+PREREQUISITES:
+  - macOS system
+  - defaultbrowser utility (can be installed via 'default-browser install')
+  - homebrew (optional, for auto-installation)
+EOF
+    return 0
+}
+
+#-----------------------------------------------------------------------------
+# SECTION 3: Main Command Dispatcher
+#-----------------------------------------------------------------------------
+
+main() {
+    local cmd="${1:-toggle}"
+    
+    case "$cmd" in
+        chrome)
+            browser_check_and_install || return $?
+            browser_set_chrome
+            ;;
+        choosy)
+            browser_check_and_install || return $?
+            browser_set_choosy
+            ;;
+        toggle)
+            browser_check_and_install || return $?
+            browser_toggle
+            ;;
+        current|view)
+            browser_check_and_install || return $?
+            browser_show_current
+            ;;
+        install)
+            browser_install
+            ;;
+        help|--help|-h)
+            browser_help
+            ;;
+        *)
+            err "Unknown command: $cmd"
+            info "Use 'default-browser help' for usage information"
+            return 1
+            ;;
+    esac
+}
+
+# Execute main function
+main "$@"

@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/git-submodule
+# =============================================================================
+#
+# DESCRIPTION: Run git commands across all submodules
+#   Executes any git command across all submodules in the repository with
+#   formatted, colored output. Each submodule's output is prefixed and
+#   indented for easy reading. Useful for bulk operations like checking
+#   status, pulling, or committing across all submodules.
+#
+# FUNCTIONS:
+#   git_submodule_cmd <git-command> [args...]
+#       Runs the specified git command with arguments in every submodule.
+#       Output is formatted with submodule name and path headers.
+#
+# ARGUMENTS:
+#   git-command    Any git command (status, pull, commit, branch, etc.)
+#   args...        Optional arguments to pass to the git command
+#
+# EXIT CODES:
+#   0 - Success (all commands succeeded)
+#   1 - No command specified
+#   Non-zero - One or more submodule commands failed
+#
+# USAGE:
+#   git-submodule <command> [args...]
+#   git-submodule -h | --help
+#
+# EXAMPLES:
+#   # Check status of all submodules
+#   git-submodule status
+#
+#   # Pull latest changes in all submodules
+#   git-submodule pull
+#
+#   # Show branches in all submodules
+#   git-submodule branch -a
+#
+#   # Commit with message in all submodules
+#   git-submodule commit -m "Update dependencies"
+#
+#   # Checkout a branch in all submodules
+#   git-submodule checkout main
+#
+# =============================================================================
+set -euo pipefail
+
+# Source common libraries
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+git_submodule() {
+    local usage="Usage: git-submodule <git-command> [args...]"
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "$usage"
+        info "  Runs the supplied git command in every submodule (recursive)."
+        info "  Supported operations include: branch, status, commit, checkout, init, pull"
+        info "  Example: git-submodule status"
+        info "           git-submodule commit -m 'Update docs'"
+        return 0
+    fi
+
+    if [[ $# -eq 0 ]]; then
+        err "$usage"
+        return 1
+    fi
+
+    # Ensure submodules are defined
+    local submods
+    submods=$(git config --file .gitmodules --get-regexp path 2>/dev/null | awk '{print $2}' || true)
+    if [[ -z "$submods" ]]; then
+        warn "No submodules defined in this repository."
+        return 0
+    fi
+
+    # Args are passed through to git directly via "$@"; no eval / no manual
+    # quoting needed. Capture display form for the info banner only.
+    local display_cmd="$*"
+
+    info "Running 'git ${display_cmd}' for all submodules..."
+    echo ""
+
+    # Process each submodule with simple formatted output
+    local exit_code=0
+    while IFS= read -r submod_path; do
+        [[ -z "$submod_path" ]] && continue
+
+        # Get submodule name from path
+        local submod_name
+        submod_name=$(basename "$submod_path")
+
+        echo -e "${CYAN}${submod_name}${RESET} (${submod_path})"
+
+        # Execute command in submodule and format output
+        (
+            cd "$submod_path" || return 1
+            git "$@" 2>&1 | while IFS= read -r line; do
+                echo "  ${line}"
+            done
+        ) || exit_code=$?
+
+        echo ""
+    done <<< "$submods"
+
+    echo -e "${GREEN}Command completed for all submodules${RESET}"
+    echo ""
+
+    return $exit_code
+}
+
+# Entry point
+git_submodule "$@"

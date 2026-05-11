@@ -1,0 +1,94 @@
+# macOS
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Temporary files
+*.tmp
+*.temp
+*~
+*.swp
+*.swo
+*.bak
+*.orig
+
+# Logs
+*.log
+logs/
+*.out
+
+# Runtime and cache files
+.cache/
+.last_update_check
+.history
+
+# IDE/Editor files
+.vscode/settings.json
+.vscode/launch.json
+.vscode/tasks.json
+.vscode/.ropeproject/
+*.sublime-*
+.idea/
+
+# Shell history and local configs
+.bash_history
+.zsh_history
+.shell_history
+
+# Local environment files
+.env
+.env.local
+.env.*.local
+.env.*
+!.env.example
+!.env.host
+
+# Node modules (if any JavaScript tools are used)
+node_modules/
+
+# Python (if any Python scripts are added)
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+.env
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Archives
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.rar
+
+# Local test files and directories
+test/
+tests/local/
+*test*
+*debug*
+
+# Personal notes and todos
+TODO.md
+NOTES.md
+notes.txt
+todo.txt
+Claude.md
+Claude.*
+.claude/
+
+# Google Drive credentials and tokens
+credentials.json
+token.pickle
+
+*.code-workspace
+*.log
+OLD

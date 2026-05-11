@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/p4-tags-history
+# =============================================================================
+#
+# DESCRIPTION: Generate Perforce label/tag history with changelists
+#   Generates a history of Perforce labels (tags) showing which changelist
+#   each label points to. Supports resuming from a previous run, skipping
+#   already-processed tags. Useful for auditing or analyzing release history.
+#
+# FUNCTIONS:
+#   p4_tags_history [output_file]
+#       Iterates through all P4 labels and retrieves the changelist associated
+#       with each label. Appends to output file, allowing resume capability.
+#
+# ARGUMENTS:
+#   output_file    Output file path (default: tags_history.txt)
+#
+# OUTPUT FORMAT:
+#   TAG: <label-name>
+#   Change <number> on <date> by <user>@<client>
+#       <description>
+#
+# PREREQUISITES:
+#   - p4 command-line client configured and authenticated
+#
+# EXIT CODES:
+#   0 - Success
+#
+# USAGE:
+#   p4-tags-history
+#   p4-tags-history output.txt
+#   p4-tags-history -h | --help
+#
+# EXAMPLES:
+#   # Generate tag history to default file
+#   p4-tags-history
+#
+#   # Resume a previous run (skips existing tags)
+#   p4-tags-history tags_history.txt
+#
+#   # Output to custom file
+#   p4-tags-history release_tags.txt
+#
+# NOTES:
+#   - Can be interrupted and resumed - already processed tags are skipped
+#   - Progress is shown as tags are processed
+#
+# =============================================================================
+set -euo pipefail
+
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+p4_tags_history() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "Usage: p4-tags-history [output_file]"
+        info "  Generate history of P4 labels/tags with their changelists"
+        info "  output_file: Output file (default: tags_history.txt)"
+        info "  Resumes from existing file, skipping already processed tags"
+        return 0
+    fi
+
+    local output_file="${1:-tags_history.txt}"
+
+    # Get list of already processed tags from existing file. We store the
+    # set as a newline-delimited file so we can use exact-match (`grep -Fxq`)
+    # to test membership — substring matching here would skip "rel1" when
+    # "rel10" is already processed.
+    local processed_file=""
+    if [[ -f "$output_file" ]]; then
+        processed_file="$(mktemp)"
+        grep "^TAG:" "$output_file" 2>/dev/null | awk '{print $2}' > "$processed_file" || true
+        info "Found existing file, will skip already processed tags"
+    fi
+    # Cleanup tmp on exit.
+    trap '[[ -n "$processed_file" && -f "$processed_file" ]] && rm -f "$processed_file"' RETURN
+
+    # Get total number of tags
+    local total_tags
+    total_tags=$(p4 labels | awk 'NR>1' | wc -l | tr -d ' ')
+    local current=0
+
+    info "Processing $total_tags tags..."
+
+    # Process tags, skipping those already in the file
+    p4 labels | awk 'NR>1 {print $2}' | while read -r tag; do
+        ((current++)) || true
+
+        # Skip if tag was already processed (exact match via grep -Fxq).
+        if [[ -n "$processed_file" ]] && grep -Fxq "$tag" "$processed_file"; then
+            info "TAG: $tag ($current of $total_tags) - skipped"
+            continue
+        fi
+
+        info "TAG: $tag ($current of $total_tags)"
+        {
+            echo "TAG: $tag"
+            p4 changes -m1 -l "//...@$tag" 2>&1 || true
+            echo ""
+        } >> "$output_file"
+    done
+
+    info "Done. Output written to: $output_file"
+}
+
+p4_tags_history "$@"

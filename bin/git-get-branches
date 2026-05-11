@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/git-get-branches
+# =============================================================================
+#
+# DESCRIPTION: List branches in repo and submodules
+#   Lists all local and remote branches in the main repository and optionally
+#   in all submodules. Supports filtering branches by name and highlights the
+#   current branch. Useful for seeing branch status across a multi-repo project.
+#
+# FUNCTIONS:
+#   git_get_branches [-r] [searchterm]
+#       Lists branches with color-coded output. Local branches are shown in
+#       yellow, remote branches in green, and the current branch is marked.
+#
+# ARGUMENTS:
+#   -r           Include submodules recursively
+#   searchterm   Optional filter to match branch names
+#
+# OUTPUT FORMAT:
+#   branch-name : local (current)
+#   branch-name : local
+#   origin/branch-name : remote
+#
+# EXIT CODES:
+#   0 - Success
+#
+# USAGE:
+#   git-get-branches                    # Main repo only
+#   git-get-branches -r                 # Include submodules
+#   git-get-branches feature            # Filter by 'feature'
+#   git-get-branches -r bug             # Recursive with filter
+#   git-get-branches -h | --help
+#
+# EXAMPLES:
+#   # List all branches in current repo
+#   git-get-branches
+#
+#   # Find all feature branches
+#   git-get-branches feature
+#
+#   # List all branches including submodules
+#   git-get-branches -r
+#
+#   # Find bug branches in all repos
+#   git-get-branches -r bug
+#
+# =============================================================================
+set -euo pipefail
+
+# Source common libraries
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+git_get_branches() {
+    local usage="Usage: git-get-branches [-r] [searchterm]"
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "$usage"
+        info "  -r: Include submodules recursively"
+        info "  searchterm: Filter branches by name"
+        return 0
+    fi
+
+    local recursive=0
+    local searchterm=""
+    if [[ "${1:-}" == "-r" ]]; then
+        recursive=1
+        shift
+    fi
+    searchterm="${1:-}"
+
+    # Helper to print branches for a given repo path
+    _print_branches() {
+        local repo_path="$1"
+        (
+            cd "$repo_path" || return
+            # Get current branch
+            local current_branch
+            current_branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
+            # Local branches
+            git branch --list | sed 's/^..//' | while read -r branch; do
+                if [[ -z "$searchterm" || "$branch" == *"$searchterm"* ]]; then
+                    if [[ "$branch" == "$current_branch" ]]; then
+                        print "$branch : local (current)"
+                    else
+                        print "${WARN_COLOR}$branch${RESET} : local"
+                    fi
+                fi
+            done
+            # Remote branches (filter out symbolic refs like origin/HEAD -> origin/main)
+            git branch -r | sed 's/^..//' | while read -r branch; do
+                # Skip symbolic refs
+                if [[ "$branch" == *'->'* ]]; then
+                    continue
+                fi
+                if [[ -z "$searchterm" || "$branch" == *"$searchterm"* ]]; then
+                    print "${SUCCESS_COLOR}$branch${RESET} : remote"
+                fi
+            done
+        )
+    }
+
+    # Print for main repo
+    _print_branches "."
+
+    # If recursive, print for each submodule
+    if [[ $recursive -eq 1 ]]; then
+        git config --file .gitmodules --get-regexp '^submodule\..*\.path$' 2>/dev/null | while read -r pathline; do
+            local sm_dir sm_url
+            sm_dir=$(print "$pathline" | awk '{print $2}')
+            local sm_name
+            sm_name=$(print "$pathline" | sed -E 's/^submodule\.([^.]*)\.path.*/\1/')
+            sm_url=$(git config --file .gitmodules --get submodule."$sm_name".url 2>/dev/null || true)
+            if [[ -n "$sm_dir" && -d "$sm_dir" ]]; then
+                info "git submodule $sm_dir $sm_url"
+                _print_branches "$sm_dir"
+            fi
+        done
+    fi
+}
+
+# Entry point
+git_get_branches "$@"

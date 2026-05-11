@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/git-update
+# =============================================================================
+#
+# DESCRIPTION: Update repo and optionally all submodules
+#   Updates the main repository and optionally its submodules. Supports updating
+#   the main repo only, all submodules recursively, or specific submodules by
+#   name. Checks for uncommitted changes before updating to prevent data loss.
+#
+# FUNCTIONS:
+#   git_update [-r] [submodule...]
+#       Pulls latest changes from remote. With -r flag, updates all submodules
+#       recursively using --remote --merge. Can also specify individual submodules
+#       to update. Checks for dirty submodules before updating.
+#
+# ARGUMENTS:
+#   -r              Update all submodules recursively after pulling main repo
+#   submodule...    Optional list of specific submodule paths to update
+#   (no args)       Update main repo only, warn if submodules exist
+#
+# EXIT CODES:
+#   0 - Success
+#   1 - Main repo update failed or submodules have uncommitted changes
+#   2 - Submodule update failed (merge conflicts or git issues)
+#
+# USAGE:
+#   git-update              # Update main repo only
+#   git-update -r           # Update main repo and all submodules
+#   git-update libs/foo     # Update specific submodule
+#   git-update -h | --help  # Show help
+#
+# EXAMPLES:
+#   # Update everything after pulling from remote
+#   git-update -r
+#
+#   # Update only the main repository
+#   git-update
+#
+#   # Update specific submodules
+#   git-update libs/envutils docs/devguides
+#
+#   # Check for changes first, then update
+#   git status && git-update -r
+#
+# =============================================================================
+set -euo pipefail
+
+# Source common libraries
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+git_update() {
+    local usage="Usage: git-update [-r] [submodule1 submodule2 ...]"
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "$usage"
+        info "  -r: update all submodules"
+        info "  no args: update main repo only, warn if submodules exist"
+        info "  submodule names: update only those submodules"
+        return 0
+    fi
+
+    # Get submodule list
+    local submods
+    submods=$(git config --file .gitmodules --get-regexp path 2>/dev/null | awk '{print $2}' || true)
+
+    if [[ "${1:-}" == "-r" ]]; then
+        info "Updating main repository..."
+        if ! git pull; then
+            err "Main repo update failed."
+            return 1
+        fi
+        if [[ -n "$submods" ]]; then
+            info "Checking for uncommitted changes in submodules..."
+            local dirty_submods=()
+            while IFS= read -r sm; do
+                [[ -z "$sm" ]] && continue
+                if [[ -d "$sm" ]]; then
+                    if ! (cd "$sm" && git diff-index --quiet HEAD --); then
+                        dirty_submods+=("$sm")
+                    fi
+                fi
+            done <<< "$submods"
+
+            if [[ ${#dirty_submods[@]} -gt 0 ]]; then
+                err "The following submodules have uncommitted changes:"
+                for sm in "${dirty_submods[@]}"; do
+                    err "  - $sm"
+                done
+                err ""
+                err "Please commit or stash changes before updating:"
+                for sm in "${dirty_submods[@]}"; do
+                    err "  cd $sm && git status"
+                done
+                return 1
+            fi
+
+            info "Updating all submodules..."
+            if ! git submodule update --init --remote --merge; then
+                err "Submodule update failed."
+                err "Check for merge conflicts or other git issues in submodules."
+                return 2
+            fi
+        else
+            info "No submodules found."
+        fi
+        return 0
+    fi
+
+    if [[ $# -eq 0 ]]; then
+        info "Updating main repository only..."
+        if ! git pull; then
+            err "Main repo update failed."
+            return 1
+        fi
+        if [[ -n "$submods" ]]; then
+            warn "Submodules present: $submods"
+            warn "NOTE: Submodules NOT updated. Use 'git-update -r' or specify submodules."
+        fi
+        return 0
+    fi
+
+    # Update only specified submodules
+    local found=0
+    for sm in "$@"; do
+        if echo "$submods" | grep -qx "$sm"; then
+            info "Checking for uncommitted changes in $sm..."
+            if [[ -d "$sm" ]]; then
+                if ! (cd "$sm" && git diff-index --quiet HEAD --); then
+                    err "Submodule $sm has uncommitted changes. Skipping update."
+                    err "Please commit or stash changes: cd $sm && git status"
+                    continue
+                fi
+            fi
+
+            info "Updating submodule: $sm"
+            if ! git submodule update --remote --merge "$sm"; then
+                err "Update failed for submodule: $sm"
+                err "Check for merge conflicts or other git issues."
+                err "Status: cd $sm && git status"
+            fi
+            found=1
+        else
+            err "Submodule not found: $sm"
+        fi
+    done
+    if [[ $found -eq 0 ]]; then
+        warn "No valid submodules specified."
+    fi
+}
+
+# Entry point
+git_update "$@"

@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/pydev-install
+# =============================================================================
+#
+# DESCRIPTION: Install pyenv and configure shell profiles
+#   Installs pyenv using the official pyenv-installer script and automatically
+#   configures shell profiles (.bashrc and .zshrc) with the necessary
+#   environment variables and initialization commands. Includes pyenv-virtualenv
+#   support for managing virtual environments.
+#
+# FUNCTIONS:
+#   dev_py_install_pyenv
+#       Downloads and runs the pyenv installer, then adds configuration to
+#       detected shell profiles. Skips configuration if pyenv is already
+#       configured in the target file.
+#
+# SHELL CONFIGURATION ADDED:
+#   export PYENV_ROOT="$HOME/.pyenv"
+#   export PATH="$PYENV_ROOT/bin:$PATH"
+#   eval "$(pyenv init -)"
+#   eval "$(pyenv virtualenv-init -)"
+#
+# PREREQUISITES:
+#   - curl (for downloading installer)
+#   - Build dependencies for Python compilation (see pyenv wiki)
+#
+# EXIT CODES:
+#   0 - Success
+#   1 - Installation failed
+#
+# USAGE:
+#   dev-py-install-pyenv
+#   dev-py-install-pyenv -h | --help
+#
+# EXAMPLES:
+#   # Install pyenv
+#   dev-py-install-pyenv
+#
+#   # After installation, reload shell
+#   source ~/.zshrc   # or ~/.bashrc
+#
+#   # Verify installation
+#   pyenv --version
+#
+#   # Install a Python version
+#   pyenv install 3.11.4
+#   pyenv global 3.11.4
+#
+# =============================================================================
+set -euo pipefail
+
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+pydev_install() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "Usage: pydev-install"
+        info "  Install pyenv and configure it in shell profiles (.bashrc, .zshrc)"
+        return 0
+    fi
+
+    info "Installing pyenv..."
+
+    # Curl-pipe-bash is a supply-chain risk: a compromised pyenv.run host,
+    # DNS, CA, or proxy would let an attacker run arbitrary code as the
+    # current user. We warn and require explicit confirmation. For a
+    # hardened install, see https://github.com/pyenv/pyenv#installation
+    # (clone + checkout a specific tag).
+    warn "About to run: curl -fsSL https://pyenv.run | bash"
+    warn "This downloads and executes remote code without integrity checks."
+    info "For a verified install, follow https://github.com/pyenv/pyenv#installation manually."
+    read -r -p "Proceed? [y/N] " _confirm
+    case "$_confirm" in
+        y|Y|yes|YES) ;;
+        *) info "Aborted."; return 1 ;;
+    esac
+
+    if ! curl -fsSL https://pyenv.run | bash; then
+        err "Failed to install pyenv."
+        return 1
+    fi
+
+    info "pyenv installed successfully!"
+
+    pyenv_config=$(cat <<'PYENV_CONF'
+# Pyenv configuration
+export PYENV_ROOT="$HOME/.pyenv"
+export PATH="$PYENV_ROOT/bin:$PATH"
+eval "$(pyenv init -)"
+eval "$(pyenv virtualenv-init -)"
+PYENV_CONF
+)
+
+    add_config() {
+        local file="$1"
+        if [[ -f "$file" ]]; then
+            if ! grep -q "pyenv init" "$file"; then
+                info "Adding pyenv configuration to $file..."
+                echo "$pyenv_config" >> "$file"
+                info "Configuration added to $file"
+            else
+                info "pyenv configuration already exists in $file"
+            fi
+        else
+            info "Creating $file and adding pyenv configuration..."
+            echo "$pyenv_config" > "$file"
+            info "Created $file with pyenv configuration"
+        fi
+    }
+
+    if command -v bash &> /dev/null; then
+        add_config "$HOME/.bashrc"
+    fi
+
+    if command -v zsh &> /dev/null; then
+        add_config "$HOME/.zshrc"
+    fi
+
+    info "=========================================="
+    info "pyenv installation complete!"
+    info "=========================================="
+    info ""
+    info "To start using pyenv in your current shell, run:"
+    info "  source ~/.zshrc  (for zsh)"
+    info "  source ~/.bashrc (for bash)"
+    info ""
+    info "Or simply restart your terminal."
+    info ""
+    info "Reloading shell configuration to activate pyenv..."
+    
+    # Source the shell config to activate pyenv in current session
+    if [[ -n "${ZSH_VERSION:-}" ]]; then
+        source "$HOME/.zshrc" 2>/dev/null || true
+    elif [[ -n "${BASH_VERSION:-}" ]]; then
+        source "$HOME/.bashrc" 2>/dev/null || true
+    fi
+    
+    # Install the latest stable Python version
+    info ""
+    info "Installing Python 3.11.8 (latest stable)..."
+    
+    if eval "$(pyenv init --path)" && pyenv install 3.11.8; then
+        info "Python 3.11.8 installed successfully!"
+        pyenv global 3.11.8
+        info "Set Python 3.11.8 as global default"
+        
+        info ""
+        info "Upgrading pip to the latest version..."
+        if python -m pip install --upgrade pip; then
+            info "pip upgraded successfully!"
+        else
+            warn "Failed to upgrade pip"
+        fi
+    else
+        warn "Failed to install Python version. Please run manually:"
+        warn "  pyenv install 3.11.8"
+        warn "  pyenv global 3.11.8"
+    fi
+    
+    info ""
+    info "To verify installation, run:"
+    info "  python --version"
+    info "  pip --version"
+}
+
+pydev_install "$@"

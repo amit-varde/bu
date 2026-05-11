@@ -1,0 +1,257 @@
+#!/usr/bin/env bash
+# -----------------------------------------------------------------------------
+# Command: prjmgt-list
+# Description: List project directories under $WORK with repo info
+# -----------------------------------------------------------------------------
+set -euo pipefail
+
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+
+list_prj() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "Usage: prjmgt-list [search-term]"
+        info "  List project directories under \$WORK with repository info"
+        info ""
+        info "  search-term: Optional search term or glob pattern"
+        info "               If no wildcards (*?) provided, searches for *term*"
+        info ""
+        info "Examples:"
+        info "  prjmgt-list              # List all projects"
+        info "  prjmgt-list api          # Projects containing 'api' in name"
+        info "  prjmgt-list acme         # Projects by org/user 'acme'"
+        info "  prjmgt-list 'bu*'        # Projects starting with 'bu'"
+        return 0
+    fi
+
+    local work_dir="${WORK:-${HOME}/work}"
+    local search_term="${1:-}"
+    local search_pattern="*"
+
+    # Auto-add wildcards if search term doesn't contain any
+    if [[ -n "$search_term" && "$search_term" != *"*"* && "$search_term" != *"?"* ]]; then
+        search_pattern="*${search_term}*"
+    elif [[ -n "$search_term" ]]; then
+        search_pattern="$search_term"
+    fi
+
+    if [[ ! -d "$work_dir" ]]; then
+        err "Work directory not found: $work_dir"
+        return 1
+    fi
+
+    info "Project Directory Scanner"
+    info "Work directory: $work_dir"
+    if [[ -n "$search_term" ]]; then
+        info "Filter: $search_term (matches dir name or org/user)"
+    fi
+
+    # Helper function to check if string matches pattern (case-insensitive)
+    matches_pattern() {
+        local str="$1"
+        local pattern="$2"
+        local str_lower pattern_lower
+        str_lower="$(echo "$str" | tr '[:upper:]' '[:lower:]')"
+        pattern_lower="$(echo "$pattern" | tr '[:upper:]' '[:lower:]')"
+        # shellcheck disable=SC2053
+        [[ "$str_lower" == $pattern_lower ]]
+    }
+
+    # Strip ANSI escape codes so we can pad based on visible length
+    strip_ansi() {
+        echo -E "$1" | sed -E $'s/\x1B\[[0-9;]*[[:alpha:]]//g'
+    }
+
+    # Pad a string to the target width based on its visible length
+    pad_field() {
+        local text="$1" width="$2"
+        local stripped="$(strip_ansi "$text")"
+        local pad=$((width - ${#stripped}))
+        ((pad < 0)) && pad=0
+        printf "%s%*s" "$text" "$pad" ""
+    }
+
+    # Format a three-column row with consistent spacing despite colors
+    format_row() {
+        local c1 c2 c3
+        c1="$(pad_field "$1" 50)"
+        c2="$(pad_field "$2" 40)"
+        c3="$(pad_field "$3" 30)"
+        printf "%s %s %s" "$c1" "$c2" "$c3"
+    }
+
+    print
+    print "${COLOR_HEADER}$(format_row "REMOTE/WORKSPACE" "LOCAL REPO" "LOCAL BRANCH/STATUS")${COLOR_RESET}"
+    print "${COLOR_SEPARATOR}%.s-${COLOR_RESET}" {1..122}
+    print
+
+    local git_count=0
+    local local_count=0
+
+    # Arrays to collect entries for sorting
+    # Format: "sort_key|display_line"
+    local entries=()
+
+    # Use nullglob to handle no matches gracefully
+    shopt -s nullglob
+
+    for dir in "$work_dir"/*/; do
+        [[ -d "$dir" ]] || continue
+        dir="${dir%/}"  # Remove trailing slash
+
+        local dir_name
+        dir_name=$(basename "$dir")
+        local colored_path="${COLOR_PATH}~/${dir#$HOME/}${COLOR_RESET}"
+        local org="" repo="" remote_url="" remote_type=""
+
+        # Extract org/repo from git remote URL for matching and display
+        if [[ -d "${dir}/.git" ]]; then
+            remote_url=$(cd "$dir" && git config --get remote.origin.url 2>/dev/null || echo "")
+
+            if [[ "$remote_url" =~ github\.com[:/]([^/]+)/([^/.]+)(\.git)?$ ]]; then
+                org="${BASH_REMATCH[1]}"
+                repo="${BASH_REMATCH[2]}"
+                remote_type="github"
+            elif [[ "$remote_url" =~ gitlab\.com[:/]([^/]+)/([^/.]+)(\.git)?$ ]]; then
+                org="${BASH_REMATCH[1]}"
+                repo="${BASH_REMATCH[2]}"
+                remote_type="gitlab"
+            elif [[ "$remote_url" =~ bitbucket\.org[:/]([^/]+)/([^/.]+)(\.git)?$ ]]; then
+                org="${BASH_REMATCH[1]}"
+                repo="${BASH_REMATCH[2]}"
+                remote_type="bitbucket"
+            fi
+        fi
+
+        # Filter: match against dir_name OR org (if search term provided)
+        if [[ -n "$search_term" ]]; then
+            if ! matches_pattern "$dir_name" "$search_pattern" && \
+               ! matches_pattern "$org" "$search_pattern"; then
+                continue
+            fi
+        fi
+
+        # Process git repository
+        if [[ -d "${dir}/.git" ]]; then
+            local remote_display="" sort_key=""
+
+            if [[ -n "$remote_url" ]]; then
+                if [[ "$remote_type" == "github" ]]; then
+                    remote_display="${COLOR_ORG}${org}${COLOR_RESET}/${COLOR_REPO}${repo}${COLOR_RESET}"
+                    sort_key="$(echo "${org}/${repo}" | tr '[:upper:]' '[:lower:]')"
+                elif [[ "$remote_type" == "gitlab" ]]; then
+                    remote_display="${COLOR_ORG}${org}${COLOR_RESET}/${COLOR_REPO}${repo}${COLOR_RESET} ${DIM}(gitlab)${RESET}"
+                    sort_key="$(echo "${org}/${repo}" | tr '[:upper:]' '[:lower:]')"
+                elif [[ "$remote_type" == "bitbucket" ]]; then
+                    remote_display="${COLOR_ORG}${org}${COLOR_RESET}/${COLOR_REPO}${repo}${COLOR_RESET} ${DIM}(bitbucket)${RESET}"
+                    sort_key="$(echo "${org}/${repo}" | tr '[:upper:]' '[:lower:]')"
+                else
+                    # Generic remote - show shortened URL
+                    remote_display="${DIM}${remote_url}${RESET}"
+                    sort_key="zzz_other/$(echo "${dir_name}" | tr '[:upper:]' '[:lower:]')"
+                fi
+            else
+                remote_display="${COLOR_MISSING}NO REMOTE${COLOR_RESET}"
+                sort_key="zzz_noremote/$(echo "${dir_name}" | tr '[:upper:]' '[:lower:]')"
+            fi
+
+            # Get current branch
+            local current_branch
+            current_branch=$(cd "$dir" && git branch --show-current 2>/dev/null || echo "")
+            if [[ -z "$current_branch" ]]; then
+                current_branch="detached"
+            fi
+
+            local colored_branch
+            if [[ "$current_branch" == "main" || "$current_branch" == "master" ]]; then
+                colored_branch="${COLOR_MAIN}${current_branch}${COLOR_RESET}"
+            elif [[ "$current_branch" == "detached" ]]; then
+                colored_branch="${COLOR_MISSING}${current_branch}${COLOR_RESET}"
+            elif [[ "$current_branch" =~ ^(feature|dev|develop) ]]; then
+                colored_branch="${COLOR_FEATURE}${current_branch}${COLOR_RESET}"
+            else
+                colored_branch="${COLOR_BRANCH}${current_branch}${COLOR_RESET}"
+            fi
+
+            local line
+            line="$(format_row "$remote_display" "$colored_path" "$colored_branch")"
+            entries+=("1|${sort_key}|${line}")
+            ((git_count++))
+        else
+            local project_type=""
+
+            # Try to identify the type of project
+            if [[ -f "${dir}/package.json" ]]; then
+                project_type="node"
+            elif [[ -f "${dir}/Cargo.toml" ]]; then
+                project_type="rust"
+            elif [[ -f "${dir}/go.mod" ]]; then
+                project_type="go"
+            elif [[ -f "${dir}/pyproject.toml" ]] || [[ -f "${dir}/setup.py" ]] || [[ -f "${dir}/requirements.txt" ]]; then
+                project_type="python"
+            elif [[ -f "${dir}/pom.xml" ]]; then
+                project_type="maven"
+            elif [[ -f "${dir}/build.gradle" ]] || [[ -f "${dir}/build.gradle.kts" ]]; then
+                project_type="gradle"
+            elif [[ -f "${dir}/Makefile" ]]; then
+                project_type="make"
+            elif [[ -f "${dir}/CMakeLists.txt" ]]; then
+                project_type="cmake"
+            elif [[ -f "${dir}/Dockerfile" ]] || [[ -f "${dir}/docker-compose.yml" ]]; then
+                project_type="docker"
+            else
+                project_type="dir"
+            fi
+
+            # Format: local/<dirname> in white/dim color
+            local local_display="${WHITE}local${RESET}/${DIM}${dir_name}${RESET}"
+            local status_display="${DIM}${project_type}${RESET}"
+            local colored_path_dim="${DIM}~/${dir#$HOME/}${RESET}"
+
+            local line
+            line="$(format_row "$local_display" "$colored_path_dim" "$status_display")"
+            local local_sort_key
+            local_sort_key="$(echo "${dir_name}" | tr '[:upper:]' '[:lower:]')"
+            entries+=("3|local/${local_sort_key}|${line}")
+            ((local_count++))
+        fi
+    done
+
+    shopt -u nullglob
+
+    # Handle empty results gracefully
+    if [[ ${#entries[@]} -eq 0 ]]; then
+        warn "No projects found matching pattern: $search_pattern"
+        print
+        print "${COLOR_SEPARATOR}%.s-${COLOR_RESET}" {1..122}
+        print
+        info "Summary: 0 projects"
+        return 0
+    fi
+
+    # Sort entries: by priority (1=git, 3=local), then by org/name
+    IFS=$'\n' sorted=($(printf '%s\n' "${entries[@]}" | sort -t'|' -k1,1 -k2,2))
+    unset IFS
+
+    # Print sorted entries
+    for entry in "${sorted[@]}"; do
+        # Extract the display line (3rd field onwards)
+        local line="${entry#*|}"  # Remove first field
+        line="${line#*|}"          # Remove second field
+        print "%s" "$line"
+    done
+
+    print
+    print "${COLOR_SEPARATOR}%.s-${COLOR_RESET}" {1..122}
+    print
+
+    local total=$((git_count + local_count))
+    info "Summary:"
+    info "Projects:  ${total}"
+    info "Git Repo:  ${git_count} "
+    info "Local   :  ${local_count}"
+
+    return 0
+}
+
+list_prj "$@"

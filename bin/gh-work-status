@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# -----------------------------------------------------------------------------
+# Command: gh-work-status
+# Description: Compare GitHub repos with local work directory and show
+#              naming/branch status in a strict one-line format.
+# Reuses _fetch_github_repos() from gh-status
+# -----------------------------------------------------------------------------
+set -euo pipefail
+
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+source "$SCRIPT_DIR/gh-status"
+
+_repo_name_from_url() {
+    local url="${1:-}"
+
+    case "$url" in
+        git@github.com:*)
+            url="${url#git@github.com:}"
+            ;;
+        ssh://git@github.com/*)
+            url="${url#ssh://git@github.com/}"
+            ;;
+        https://github.com/*)
+            url="${url#https://github.com/}"
+            ;;
+        http://github.com/*)
+            url="${url#http://github.com/}"
+            ;;
+        *)
+            echo ""
+            return 0
+            ;;
+    esac
+
+    url="${url%.git}"
+
+    # Expected format: owner/repo
+    if [[ "$url" == */* ]]; then
+        echo "$url"
+    else
+        echo ""
+    fi
+}
+
+gh_work_status() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "Usage: gh-work-status [work_dir] [org]"
+        info "  Compare GitHub repos with local workspace status"
+        info "  work_dir: Local workspace directory (default: \$WORK or ~/work)"
+        info "  org: GitHub organization to filter"
+        info "       (default: \$BU_ENV_GITHUB_ORG if set, else all accessible)"
+        info ""
+        info "Output format: work/<dir-name> <org-name>:<repo-name> <repo-url>:<localbranch>"
+        return 0
+    fi
+
+    set +x +v 2>/dev/null
+
+    local work_dir="${1:-${WORK:-${HOME}/work}}"
+    local target_org="${2:-${BU_ENV_GITHUB_ORG:-}}"
+
+    if [[ ! -d "$work_dir" ]]; then
+        err "Work directory does not exist: $work_dir"
+        return 1
+    fi
+
+    if ! command -v gh >/dev/null 2>&1; then
+        err "GitHub CLI (gh) is not installed."
+        info "Install it with: brew install gh"
+        return 1
+    fi
+
+    if ! gh auth status >/dev/null 2>&1; then
+        err "Not authenticated with GitHub CLI."
+        info "Run: gh auth login"
+        return 1
+    fi
+
+    local temp_all_repos
+    local temp_local_repos
+    local temp_results
+    temp_all_repos=$(mktemp)
+    temp_local_repos=$(mktemp)
+    temp_results=$(mktemp)
+    trap 'rm -f "${temp_all_repos}" "${temp_local_repos}" "${temp_results}"' RETURN
+
+    temp_all_repos=$(_fetch_github_repos "$target_org" "$temp_all_repos")
+
+    # Build local index: repo_name|dir_name|branch|origin_url
+    while IFS= read -r git_dir; do
+        local repo_path
+        repo_path=$(dirname "$git_dir")
+
+        local dir_name
+        dir_name=$(basename "$repo_path")
+
+        local origin_url
+        origin_url=$(cd "$repo_path" && git remote get-url origin 2>/dev/null || echo "")
+
+        local repo_name
+        repo_name=$(_repo_name_from_url "$origin_url")
+
+        [[ -z "$repo_name" ]] && continue
+
+        local branch
+        branch=$(cd "$repo_path" && git branch --show-current 2>/dev/null || echo "detached")
+
+        printf "%s|%s|%s|%s\n" "$repo_name" "$dir_name" "$branch" "$origin_url" >> "$temp_local_repos"
+    done < <(find -L "$work_dir" -maxdepth 3 -name ".git" -type d 2>/dev/null)
+
+    # Remote-centric pass: detects normal, renamed-dir and deleted-local clones.
+    while IFS='|' read -r repo_name ssh_url; do
+        local expected_dir
+        expected_dir=$(basename "$repo_name")
+
+        local local_match
+        local_match=$(grep -m1 -F "${repo_name}|" "$temp_local_repos" || true)
+
+        local local_dir
+        local local_branch
+        local repo_url
+        local status_key
+
+        if [[ -n "$local_match" ]]; then
+            local_dir=$(printf "%s" "$local_match" | cut -d'|' -f2)
+            local_branch=$(printf "%s" "$local_match" | cut -d'|' -f3)
+            repo_url="$ssh_url"
+
+            if [[ "$local_dir" != "$expected_dir" ]]; then
+                status_key=1
+            elif [[ "$local_branch" == "main" ]]; then
+                status_key=3
+            else
+                status_key=2
+            fi
+        else
+            # Expected repo does not exist in local work dir (deleted locally / not cloned).
+            local_dir="$expected_dir"
+            local_branch="DELETED"
+            repo_url="$ssh_url"
+            status_key=1
+        fi
+
+        printf "%s|work/%s|%s|%s:%s\n" \
+            "$status_key" \
+            "$local_dir" \
+            "${repo_name/\//:}" \
+            "$repo_url" \
+            "$local_branch" >> "$temp_results"
+    done < "$temp_all_repos"
+
+    # Local-only pass: local GitHub repos that are no longer visible remotely.
+    if [[ -s "$temp_local_repos" ]]; then
+        while IFS='|' read -r local_repo_name local_dir local_branch local_origin_url; do
+            if ! grep -q -F "${local_repo_name}|" "$temp_all_repos"; then
+                printf "1|work/%s|%s|%s:%s\n" \
+                    "$local_dir" \
+                    "${local_repo_name/\//:}" \
+                    "$local_origin_url" \
+                    "$local_branch" >> "$temp_results"
+            fi
+        done < "$temp_local_repos"
+    fi
+
+    if [[ ! -s "$temp_results" ]]; then
+        info "No repositories found to report."
+        return 0
+    fi
+
+    local col1_width=35
+    local col2_width=45
+
+    while IFS='|' read -r status_key col1 col2 col3; do
+        local formatted_line
+        formatted_line=$(printf "%-${col1_width}s %-${col2_width}s %s" "$col1" "$col2" "$col3")
+
+        case "$status_key" in
+            1) print "${RED}%s${COLOR_RESET}" "$formatted_line" ;;
+            2) print "${YELLOW}%s${COLOR_RESET}" "$formatted_line" ;;
+            3) print "${GREEN}%s${COLOR_RESET}" "$formatted_line" ;;
+            *) print "%s" "$formatted_line" ;;
+        esac
+    done < <(sort -t'|' -k1,1n -k2,2 "$temp_results")
+
+    return 0
+}
+
+gh_work_status "$@"

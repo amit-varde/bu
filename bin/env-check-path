@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/env-check-path
+# =============================================================================
+#
+# DESCRIPTION: Display PATH entries with duplicate detection
+#   Displays PATH environment variable entries with numbered lines and checks
+#   for duplicate entries. Optionally highlights entries matching a search
+#   term. Useful for debugging PATH configuration issues.
+#
+# FUNCTIONS:
+#   check_path [search_term]
+#       Lists all PATH entries numbered, checks for duplicates, and optionally
+#       highlights entries containing the search term.
+#
+# ARGUMENTS:
+#   search_term    Optional term to highlight in PATH entries
+#
+# OUTPUT:
+#   Without search_term:
+#     - Numbered list of all PATH entries
+#     - Report of any duplicate entries
+#
+#   With search_term:
+#     - Numbered list with matching entries highlighted in red
+#
+# EXIT CODES:
+#   0 - Always succeeds
+#
+# USAGE:
+#   check-path                 # Show all entries + duplicates
+#   check-path python          # Highlight entries containing 'python'
+#   check-path -h | --help
+#
+# EXAMPLES:
+#   # List all PATH entries
+#   check-path
+#   # Output:
+#   #  1 : /usr/local/bin
+#   #  2 : /usr/bin
+#   #  3 : /bin
+#   # ...
+#
+#   # Find Python-related paths
+#   check-path python
+#
+#   # Find homebrew paths
+#   check-path brew
+#
+# =============================================================================
+set -euo pipefail
+
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+check_path() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "Usage: env-check-path [search_term]"
+        info "  Display PATH entries and check for duplicates"
+        info "  search_term: Optional term to highlight in PATH entries"
+        return 0
+    fi
+
+    if [[ -z "${1:-}" ]]; then
+        info "All PATH entries:"
+        print "$PATH" | tr ":" "\n" | nl -w2 -s" : "
+        info "Checking for duplicates:"
+        local duplicates
+        duplicates=$(print "$PATH" | tr ":" "\n" | sort | uniq -d)
+        if [[ -z "$duplicates" ]]; then
+            info "No duplicates found in PATH"
+        else
+            err "Found duplicates:"
+            print "$duplicates"
+        fi
+    else
+        info "Searching for \"$1\" in PATH:"
+        while read -r line; do
+            if print "$line" | grep -q "$1"; then
+                print "${ERR_COLOR}$line${RESET}"
+            else
+                print "$line"
+            fi
+        done < <(print "$PATH" | tr ":" "\n" | nl -w2 -s" : ")
+    fi
+}
+
+check_path "$@"

@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/fu-unix2dos
+# =============================================================================
+#
+# DESCRIPTION: Convert Unix line endings (LF) to DOS (CRLF)
+#   Converts Unix line endings (LF - \n) to DOS/Windows line endings
+#   (CRLF - \r\n). Modifies the file in place using a temporary file for
+#   safety. Useful for preparing files for Windows systems.
+#
+# FUNCTIONS:
+#   unix2dos_convert <filename>
+#       Adds carriage return characters before each newline, converting
+#       LF line endings to CRLF. Uses atomic replacement via temp file.
+#
+# ARGUMENTS:
+#   filename    Path to the file to convert
+#
+# EXIT CODES:
+#   0 - Conversion successful
+#   1 - No file specified, file not found, or conversion failed
+#
+# USAGE:
+#   fu-unix2dos <filename>
+#   fu-unix2dos -h | --help
+#
+# EXAMPLES:
+#   # Convert a single file
+#   fu-unix2dos readme.txt
+#
+#   # Convert multiple files (use loop)
+#   for f in *.txt; do fu-unix2dos "$f"; done
+#
+#   # Prepare batch file for Windows
+#   fu-unix2dos deploy.bat
+#
+# NOTES:
+#   - Original file is modified in place
+#   - Uses awk with ORS="\r\n" for conversion
+#   - Temp file ensures atomic operation
+#
+# =============================================================================
+set -euo pipefail
+
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+unix2dos_convert() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "Usage: fu-unix2dos <filename>"
+        info "  Convert Unix line endings (LF) to DOS/Windows (CRLF)"
+        return 0
+    fi
+
+    local file="${1:-}"
+
+    if [[ -z "$file" ]]; then
+        err "No file specified."
+        info "Usage: fu-unix2dos <filename>"
+        return 1
+    fi
+
+    if [[ ! -f "$file" ]]; then
+        err "File not found: $file"
+        return 1
+    fi
+
+    info "Converting $file from Unix to DOS format..."
+    # Create the temp in the same directory (atomic mv on same filesystem)
+    # and copy the original's mode before replacing.
+    local tmp_file mode
+    tmp_file=$(mktemp "${file}.XXXXXX")
+    # macOS stat: -f '%Lp'; GNU stat: -c '%a'.
+    mode=$(stat -f '%Lp' "$file" 2>/dev/null || stat -c '%a' "$file")
+
+    if awk 'BEGIN{ORS="\r\n"} {print}' "$file" > "$tmp_file" \
+        && chmod "$mode" "$tmp_file" \
+        && mv "$tmp_file" "$file"; then
+        info "Successfully converted $file to DOS format."
+        return 0
+    else
+        err "Failed to convert $file to DOS format."
+        [[ -f "$tmp_file" ]] && rm "$tmp_file"
+        return 1
+    fi
+}
+
+unix2dos_convert "$@"

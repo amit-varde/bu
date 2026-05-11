@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/p4-changes-list
+# =============================================================================
+#
+# DESCRIPTION: Export Perforce changelist history to text file
+#   Exports Perforce changelist history with full descriptions to a text file.
+#   Simple wrapper around 'p4 changes -lt' that captures output for offline
+#   review or analysis.
+#
+# FUNCTIONS:
+#   p4_changes_list [output_file] [p4_args...]
+#       Runs 'p4 changes -lt' with optional arguments and saves output to file.
+#       The -lt flags show long output with full time information.
+#
+# ARGUMENTS:
+#   output_file    Output file path (default: p4_changes.txt)
+#   p4_args...     Additional arguments passed to 'p4 changes'
+#
+# PREREQUISITES:
+#   - p4 command-line client configured and authenticated
+#
+# EXIT CODES:
+#   0 - Success
+#   * - Exit code from p4 command
+#
+# USAGE:
+#   p4-changes-list
+#   p4-changes-list output.txt
+#   p4-changes-list out.txt -m 100
+#   p4-changes-list -h | --help
+#
+# EXAMPLES:
+#   # Export all changes to default file
+#   p4-changes-list
+#
+#   # Export to custom file
+#   p4-changes-list changes.txt
+#
+#   # Export last 100 changes
+#   p4-changes-list recent.txt -m 100
+#
+#   # Export changes for specific depot path
+#   p4-changes-list project.txt //depot/myproject/...
+#
+# =============================================================================
+set -euo pipefail
+
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+p4_changes_list() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "Usage: p4-changes-list [output_file] [p4_args...]"
+        info "  Export P4 changes with full descriptions"
+        info "  output_file: Output file (default: p4_changes.txt)"
+        info "  p4_args: Additional arguments passed to 'p4 changes'"
+        info ""
+        info "Examples:"
+        info "  p4-changes-list                    # All changes to p4_changes.txt"
+        info "  p4-changes-list changes.txt       # Custom output file"
+        info "  p4-changes-list out.txt -m 100    # Last 100 changes"
+        return 0
+    fi
+
+    local output_file="${1:-p4_changes.txt}"
+    shift || true
+
+    info "Fetching P4 changes..."
+    p4 changes -lt "$@" > "$output_file" 2>&1
+    info "Done. Output written to: $output_file"
+}
+
+p4_changes_list "$@"

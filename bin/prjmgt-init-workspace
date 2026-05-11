@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/prjmgt-init-workspace
+# =============================================================================
+#
+# DESCRIPTION: Generate VS Code workspace file for a project
+#   Generates a basic VS Code workspace file (.code-workspace) for a project.
+#   Creates a minimal workspace configuration with the current directory as the
+#   single folder. Skips creation if file already exists.
+#
+# FUNCTIONS:
+#   gen_vscode_workspace [project_name]
+#       Creates <project_name>.code-workspace with basic folder configuration.
+#       Uses current directory name if project_name not specified.
+#
+# ARGUMENTS:
+#   project_name    Name for the workspace file (default: current directory name)
+#
+# FILE CREATED:
+#   <project_name>.code-workspace
+#   {
+#     "folders": [{ "path": "." }],
+#     "settings": {}
+#   }
+#
+# EXIT CODES:
+#   0 - Success or file already exists
+#   1 - Cannot determine project name or creation failed
+#
+# USAGE:
+#   prjmgt-init-workspace
+#   prjmgt-init-workspace my-project
+#   prjmgt-init-workspace -h | --help
+#
+# EXAMPLES:
+#   # Generate workspace with auto-detected name
+#   cd ~/work/my-project
+#   prjmgt-init-workspace
+#   # Creates: my-project.code-workspace
+#
+#   # Generate with explicit name
+#   prjmgt-init-workspace custom-name
+#   # Creates: custom-name.code-workspace
+#
+# =============================================================================
+set -euo pipefail
+
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+init_project_workspace() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "Usage: prjmgt-init-workspace [project_name]"
+        info "  Generate a VSCode workspace file for a project"
+        info "  project_name: Name of the project (default: current directory name)"
+        return 0
+    fi
+
+    local project_name="${1:-}"
+    local workspace_file
+
+    if [[ -z "$project_name" ]]; then
+        project_name="${PWD##*/}"
+        if [[ -z "$project_name" ]]; then
+            err "Cannot determine project name from current directory."
+            return 1
+        fi
+        info "Using current directory name as project: $project_name"
+    fi
+
+    workspace_file="${project_name}.code-workspace"
+
+    if [[ -f "$workspace_file" ]]; then
+        info "VSCode workspace file already exists: $workspace_file"
+        return 0
+    fi
+
+    info "Generating VSCode workspace file for $project_name"
+
+    cat > "$workspace_file" << 'EOF'
+{
+  "folders": [
+    {
+      "path": "."
+    }
+  ],
+  "settings": {}
+}
+EOF
+
+    if [[ $? -eq 0 ]]; then
+        info "Created VSCode workspace file: $workspace_file"
+        return 0
+    else
+        err "Failed to create VSCode workspace file: $workspace_file"
+        return 1
+    fi
+}
+
+init_project_workspace "$@"

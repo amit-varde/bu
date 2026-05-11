@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/env-check-ld-library-path
+# =============================================================================
+#
+# DESCRIPTION: Display LD_LIBRARY_PATH entries with duplicate detection
+#   Displays LD_LIBRARY_PATH environment variable entries with numbered lines
+#   and checks for duplicate entries. Optionally highlights entries matching a
+#   search term. Useful for debugging library path configuration issues.
+#
+# FUNCTIONS:
+#   check_ld_library_path [search_term]
+#       Lists all LD_LIBRARY_PATH entries numbered, checks for duplicates, and
+#       optionally highlights entries containing the search term.
+#
+# ARGUMENTS:
+#   search_term    Optional term to highlight in LD_LIBRARY_PATH entries
+#
+# OUTPUT:
+#   Without search_term:
+#     - Numbered list of all LD_LIBRARY_PATH entries
+#     - Report of any duplicate entries
+#
+#   With search_term:
+#     - Numbered list with matching entries highlighted in red
+#
+# EXIT CODES:
+#   0 - Always succeeds
+#
+# USAGE:
+#   env-check-ld-library-path                 # Show all entries + duplicates
+#   env-check-ld-library-path python          # Highlight entries containing 'python'
+#   env-check-ld-library-path -h | --help
+#
+# EXAMPLES:
+#   # List all LD_LIBRARY_PATH entries
+#   env-check-ld-library-path
+#   # Output:
+#   #  1 : /usr/local/lib
+#   #  2 : /usr/lib
+#   #  3 : /lib
+#   # ...
+#
+#   # Find Python-related library paths
+#   env-check-ld-library-path python
+#
+#   # Find OpenSSL-related paths
+#   env-check-ld-library-path openssl
+#
+# =============================================================================
+set -euo pipefail
+
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+check_ld_library_path() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "Usage: env-check-ld-library-path [search_term]"
+        info "  Display LD_LIBRARY_PATH entries and check for duplicates"
+        info "  search_term: Optional term to highlight in LD_LIBRARY_PATH entries"
+        return 0
+    fi
+
+    # Check if LD_LIBRARY_PATH is set
+    if [[ -z "${LD_LIBRARY_PATH:-}" ]]; then
+        warn "LD_LIBRARY_PATH is not set"
+        return 0
+    fi
+
+    if [[ -z "${1:-}" ]]; then
+        info "All LD_LIBRARY_PATH entries:"
+        print "$LD_LIBRARY_PATH" | tr ":" "\n" | nl -w2 -s" : "
+        info "Checking for duplicates:"
+        local duplicates
+        duplicates=$(print "$LD_LIBRARY_PATH" | tr ":" "\n" | sort | uniq -d)
+        if [[ -z "$duplicates" ]]; then
+            info "No duplicates found in LD_LIBRARY_PATH"
+        else
+            err "Found duplicates:"
+            print "$duplicates"
+        fi
+    else
+        info "Searching for \"$1\" in LD_LIBRARY_PATH:"
+        while read -r line; do
+            if print "$line" | grep -q "$1"; then
+                print "${ERR_COLOR}$line${RESET}"
+            else
+                print "$line"
+            fi
+        done < <(print "$LD_LIBRARY_PATH" | tr ":" "\n" | nl -w2 -s" : ")
+    fi
+}
+
+check_ld_library_path "$@"

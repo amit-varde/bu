@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# -----------------------------------------------------------------------------
+# File: bu/alias
+# Description: Aliases for BU utilities and project navigation
+# -----------------------------------------------------------------------------
+# This file is sourced by bu.sh to provide short aliases for common commands
+# -----------------------------------------------------------------------------
+
+alias up='cd ..'                                                       # Go up one directory
+
+# =============================================================================
+# SYSTEM UTILITIES - Terminal and system settings
+# =============================================================================
+alias c='clear'                                                        # Clear the terminal screen
+alias cls='clear'                                                      # Clear the terminal screen (alternative)
+alias x='exit'                                                         # Exit the terminal
+alias showfiles='defaults write com.apple.finder AppleShowAllFiles YES; killall Finder'  # Show hidden files in Finder
+alias hidefiles='defaults write com.apple.finder AppleShowAllFiles NO; killall Finder'   # Hide hidden files in Finder
+alias cleanup='find . -name "*.DS_Store" -type f -delete'              # Remove .DS_Store files
+alias bckup='f(){ out="backup-$1-$(date +%Y-%m-%d-%H-%M-%S).tar.gz"; shift; tar -czf "$out" "$@"; }; f'  # Create timestamped backup
+alias pbps='pbpaste'                                                   # Paste from clipboard
+
+# Reload shell config (detects current shell and sources appropriate config file)
+so() {
+  case "$SHELL" in
+    */zsh)   source ~/.zshrc ;;
+    */bash)  source ~/.bashrc ;;
+    */csh)   source ~/.cshrc ;;
+    *)       echo "ERROR: Unknown shell: $SHELL"; return 1 ;;
+  esac
+  echo "Reloaded $(basename "$SHELL") configuration"
+}
+
+# =============================================================================
+# CACHE CLEANING - One-liner cleanup commands
+# =============================================================================
+alias pyclean='find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null; echo "Removed __pycache__ dirs"'  # Remove __pycache__ dirs
+alias pipclean='pip cache purge'                                       # Clear pip cache
+alias brewclean='brew cleanup -s'                                      # Clear Homebrew cache
+alias clean-temp-files='rm -f *~ .*~ *.swp *.swo *.bak *.tmp *.orig *.rej'  # Remove backup and temporary files
+
+# =============================================================================
+# FILE & DIRECTORY MANIPULATION - Permissions and listing
+# =============================================================================
+alias lock='chmod -R 700'                                              # Lock files/directories (restrictive permissions 700)
+alias unlock='chmod -R 755'                                            # Unlock files/directories (standard permissions 755)
+alias mkexe='chmod -R 755'                                             # Make files executable
+alias lr='ls -lrt'                                                     # List files by modification time (oldest first)
+alias la='ls -a'                                                       # List all files including hidden files
+alias l1='ls -1'                                                       # List files in single column format
+alias h='head -20'                                                     # Show first 20 lines of a file
+alias t='tail -20'                                                     # Show last 20 lines of a file
+alias m='more'                                                         # View file content page by page
+
+# =============================================================================
+# FILE & DIRECTORY OPS - Path resolution and file opening
+# =============================================================================
+alias o='fu-open'                                                        # Open files with default application
+
+# =============================================================================
+# APPLICATION SHORTCUTS - Quick launch applications - work on macs ons
+# =============================================================================
+alias code='open -a "Visual Studio Code.app"'                          # Open in VS Code (e.g. `code path/to/file`)
+alias vscode='open -a "Visual Studio Code.app"'                        # Open in VS Code
+alias cursor='open -a "Cursor.app"'                                    # Open in Cursor
+alias gh-tower='open -a "Tower"'                                       # Open Tower (Git GUI)
+alias gh-desktop='open -a "GitHub Desktop.app"'                        # Open GitHub Desktop
+alias wrk='cd $WORK; pwd'
+
+# =============================================================================
+# ENVIRONMENT - PATH and env inspection
+# =============================================================================
+alias chkpath='env-check-path'          # Check PATH entries
+alias chkenv='env-check'                # Check environment variables
+
+# =============================================================================
+# PROJECT NAVIGATION - List and open project workspaces
+# =============================================================================
+alias prjs='prjmgt-list'                   # List all project directories
+alias env-prjs='prjmgt-list "$BU_ENV_PROJECT_FILTER"'   # List active environment projects
+# Backward-compatibility aliases (old names → new prjmgt-* commands)
+alias list-prj='prjmgt-list'
+alias init-project-workspace='prjmgt-init-workspace'
+# Environment-specific project aliases (env-projects, env-init, env-pypi, ...) live
+# in $BU/.env.<env> files and are sourced by bu.sh based on $BU_ENV.
+alias setup-pypi-prj='pypi-setup-project'           # Create PyPI compliance files
+alias check-pypi-prj='pypi-validate-project'        # Validate PyPI compliance
+# =============================================================================
+# BROWSER MANAGEMENT
+# =============================================================================
+alias default-browser-chrome='default-browser chrome'    # Set Chrome as default browser
+alias default-browser-choosy='default-browser choosy'    # Set Choosy as default browser
+alias default-browser-toggle='default-browser toggle'    # Toggle between Chrome and Choosy
+alias default-browser-current='default-browser current'  # Show current default browser

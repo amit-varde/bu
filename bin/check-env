@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        utils/check-env
+# =============================================================================
+#
+# DESCRIPTION: Validate environment variables are set
+#   Validates that specified environment variables are set and non-empty.
+#   Displays the value of each variable (for set ones) or an error (for missing
+#   ones). Useful for verifying environment setup before running scripts.
+#
+# FUNCTIONS:
+#   check_env VAR_NAME [VAR_NAME ...]
+#       Checks each specified environment variable. Displays value if set,
+#       error if missing. Returns 0 only if ALL variables are set.
+#
+# ARGUMENTS:
+#   VAR_NAME    One or more environment variable names to check
+#
+# EXIT CODES:
+#   0 - All variables are set and non-empty
+#   1 - One or more variables are missing or empty
+#
+# USAGE:
+#   check-env VAR1 VAR2 VAR3
+#   check-env -h | --help
+#
+# EXAMPLES:
+#   # Check single variable
+#   check-env HOME
+#   # Output: HOME is set: /Users/username
+#
+#   # Check multiple variables
+#   check-env WORK PROJECT_NAME VIRTUAL_ENV
+#
+#   # Use in scripts for validation
+#   check-env JIRA_TOKEN API_KEY || exit 1
+#
+#   # Verify Python environment
+#   check-env VIRTUAL_ENV PYTHONPATH
+#
+# =============================================================================
+set -euo pipefail
+
+source "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/common/logging.sh"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+check_env() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" || $# -eq 0 ]]; then
+        info "Usage: check-env VAR_NAME [VAR_NAME ...]"
+        info "  Check if environment variables are set and non-empty"
+        info "  Returns 0 if all variables are set, 1 if any is missing"
+        return 0
+    fi
+
+    local all_set=true
+    for var in "$@"; do
+        local val="${!var:-}"
+        if [[ -n "$val" ]]; then
+            success "$var is set: $val"
+        else
+            err "$var is NOT set"
+            all_set=false
+        fi
+    done
+
+    if [[ "$all_set" == "true" ]]; then
+        return 0
+    else
+        return 1
+    fi
+}
+
+check_env "$@"

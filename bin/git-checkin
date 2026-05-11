@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/git-checkin
+# =============================================================================
+#
+# DESCRIPTION: Commit changes across repo and all submodules
+#   Interactive commit tool that stages and commits changes to the main
+#   repository and all submodules using the same commit message. Displays
+#   current branch information for all repos before committing and requires
+#   user confirmation.
+#
+# FUNCTIONS:
+#   git_checkin
+#       Displays branch information for main repo and submodules, prompts for
+#       confirmation, asks for commit message, then stages and commits all
+#       changes across all repositories.
+#
+# INTERACTIVE PROMPTS:
+#   1. Confirmation to proceed (y/n)
+#   2. Commit message (cannot be empty)
+#
+# EXIT CODES:
+#   0 - Success or user aborted
+#   1 - Commit failed or empty message
+#
+# USAGE:
+#   git-checkin
+#   git-checkin -h | --help
+#
+# EXAMPLES:
+#   # Commit all changes with a single message
+#   git-checkin
+#   # Prompts: "Do you want to proceed? (y/n)"
+#   # Prompts: "Enter commit message:"
+#   # Commits to main and all submodules
+#
+#   # Typical workflow
+#   git status                   # Review changes
+#   git diff                     # Check what changed
+#   git-checkin                  # Commit everything
+#
+# NOTES:
+#   - Uses 'git add .' to stage all changes (be careful with untracked files)
+#   - Same commit message applied to all repositories
+#   - Aborts entire operation if any commit fails
+#
+# =============================================================================
+set -euo pipefail
+
+# Source common libraries
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+git_checkin() {
+    local usage="Usage: git-checkin"
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "$usage"
+        info "  Commits changes to main repo and all submodules with the same message"
+        return 0
+    fi
+
+    # Get the current branch of the main repository
+    local main_branch
+    main_branch=$(git rev-parse --abbrev-ref HEAD)
+    if [[ -z "$main_branch" ]]; then
+        err "Failed to determine the current branch of the main repository."
+        return 1
+    fi
+
+    # Get the list of submodules
+    local submods
+    submods=$(git config --file .gitmodules --get-regexp path 2>/dev/null | awk '{print $2}' || true)
+
+    # Display branches and ask for confirmation
+    info "Main repository branch: $main_branch"
+    if [[ -n "$submods" ]]; then
+        info "Submodules and their branches:"
+        for sm in $submods; do
+            local sm_branch
+            sm_branch=$(cd "$sm" && git rev-parse --abbrev-ref HEAD)
+            info "  $sm: $sm_branch"
+        done
+    else
+        info "No submodules found."
+    fi
+
+    read -p "Do you want to proceed with the check-in? (y/n): " confirm
+    if [[ "$confirm" != "y" ]]; then
+        info "Check-in aborted by the user."
+        return 0
+    fi
+
+    # Ask for commit message
+    read -p "Enter commit message: " commit_msg
+    if [[ -z "$commit_msg" ]]; then
+        err "Commit message cannot be empty."
+        return 1
+    fi
+
+    # Commit changes in the main repository
+    info "Committing changes in the main repository..."
+    git add .
+    if ! git commit -m "$commit_msg"; then
+        err "Failed to commit changes in the main repository."
+        return 1
+    fi
+
+    # Commit changes in each submodule
+    if [[ -n "$submods" ]]; then
+        for sm in $submods; do
+            info "Committing changes in submodule: $sm"
+            (cd "$sm" && git add . && git commit -m "$commit_msg") || {
+                err "Failed to commit changes in submodule: $sm"
+                return 1
+            }
+        done
+    fi
+
+    info "Check-in completed successfully."
+    return 0
+}
+
+# Entry point
+git_checkin "$@"

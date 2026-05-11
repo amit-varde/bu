@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/gh-disable-issues
+# =============================================================================
+#
+# DESCRIPTION: Disable GitHub Issues on organization repos
+#   Disables GitHub Issues for repositories in an organization. Can operate on
+#   all repositories in the environment or a specific list. Skips repos where Issues
+#   are already disabled. Uses the GitHub CLI (gh) for API interactions.
+#
+# FUNCTIONS:
+#   gh_disable_issues <org> [repo...]
+#       Disables the Issues feature on GitHub repositories. Checks current
+#       status before updating to avoid unnecessary API calls.
+#
+# ARGUMENTS:
+#   org       GitHub organization name (required)
+#   repo...   Optional list of specific repository names
+#             If not provided, operates on all repos in the organization
+#
+# PREREQUISITES:
+#   - GitHub CLI (gh) installed: https://cli.github.com/
+#   - Authenticated with: gh auth login
+#   - Appropriate permissions to modify repository settings
+#
+# EXIT CODES:
+#   0 - All operations succeeded
+#   1 - Missing org name, gh not found, or not authenticated
+#   2 - Some operations failed
+#
+# USAGE:
+#   gh-disable-issues <org>                     # All repos in org
+#   gh-disable-issues <org> <repo1> <repo2>     # Specific repos
+#   gh-disable-issues -h | --help
+#
+# EXAMPLES:
+#   # Disable Issues for all repos in organization
+#   gh-disable-issues myorg
+#
+#   # Disable Issues for specific repos
+#   gh-disable-issues myorg myrepo other-repo
+#
+#   # Check authentication first
+#   gh auth status && gh-disable-issues myorg
+#
+# =============================================================================
+set -euo pipefail
+
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+gh_disable_issues() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "Usage: gh-disable-issues <org> [repo1 repo2 ...]"
+        info "  Disable GitHub Issues for repos in an organization"
+        info "  org: GitHub organization name"
+        info "  repos: Optional list of specific repos (default: all repos in org)"
+        info ""
+        info "Examples:"
+        info "  gh-disable-issues myorg           # All repos in org"
+        info "  gh-disable-issues myorg repo1 repo2  # Specific repos"
+        return 0
+    fi
+
+    local org="${1:-}"
+    shift || true
+
+    if [[ -z "${org}" ]]; then
+        err "Missing organization name"
+        info "Usage: gh-disable-issues <org> [repo1 repo2 ...]"
+        return 1
+    fi
+
+    # Check prerequisites
+    if ! command -v gh >/dev/null 2>&1; then
+        err "GitHub CLI (gh) not found"
+        info "Install from: https://cli.github.com/"
+        return 1
+    fi
+
+    if ! gh auth status >/dev/null 2>&1; then
+        err "GitHub CLI is not authenticated"
+        info "Run: gh auth login"
+        return 1
+    fi
+
+    # Build repo list
+    declare -a repos=()
+
+    if [[ "$#" -gt 0 ]]; then
+        # User supplied explicit repos
+        repos=("$@")
+    else
+        # All repos in org (includes public + private you have access to)
+        info "Fetching all repositories from organization: ${org}"
+        mapfile -t repos < <(gh repo list "${org}" --limit 5000 --json name -q '.[].name' 2>/dev/null) || {
+            err "Failed to fetch repositories from organization: ${org}"
+            return 1
+        }
+    fi
+
+    if [[ "${#repos[@]}" -eq 0 ]]; then
+        warn "No repositories found for org '${org}' (or none accessible)"
+        return 0
+    fi
+
+    info "Organization: ${org}"
+    info "Repositories to update: ${#repos[@]}"
+    echo
+
+    local fail_count=0
+    local skip_count=0
+    local success_count=0
+
+    for repo in "${repos[@]}"; do
+        local full="${org}/${repo}"
+
+        # Check current setting (avoid unnecessary API call)
+        local current
+        current=$(gh api "repos/${full}" -q '.has_issues' 2>/dev/null || echo "unknown")
+
+        if [[ "${current}" == "false" ]]; then
+            info "[SKIP] ${full} (Issues already disabled)"
+            ((skip_count++))
+            continue
+        fi
+
+        info "[DO]   ${full} (disabling Issues...)"
+
+        if gh api -X PATCH "repos/${full}" -f has_issues=false >/dev/null 2>&1; then
+            info "[OK]   ${full}"
+            ((success_count++))
+        else
+            err "[FAIL] ${full}"
+            ((fail_count++))
+        fi
+    done
+
+    echo
+    info "Summary: ${success_count} updated, ${skip_count} skipped, ${fail_count} failed"
+
+    if [[ "${fail_count}" -gt 0 ]]; then
+        err "Completed with ${fail_count} failure(s)"
+        return 2
+    else
+        info "All targeted repositories updated successfully"
+        return 0
+    fi
+}
+
+gh_disable_issues "$@"

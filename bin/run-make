@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/run-make
+# =============================================================================
+#
+# DESCRIPTION: Run make targets with output capture to log file
+#   Executes make targets and captures both stdout and stderr to a log file
+#   while displaying output in the terminal. Validates that a Makefile exists
+#   before running.
+#
+# FUNCTIONS:
+#   run_make [target] [args...]
+#       Runs the specified make target (or default if not specified) with
+#       arguments. Output is tee'd to both terminal and RUN_OUT file.
+#
+# ARGUMENTS:
+#   target     Optional make target to run (default: first target in Makefile)
+#   args...    Additional arguments passed to make
+#
+# ENVIRONMENT VARIABLES:
+#   RUN_OUT            Output file path (default: $PROJECT_WORKSPACE/$USER.run.out)
+#   PROJECT_WORKSPACE  Base directory for output files (optional)
+#
+# EXIT CODES:
+#   0 - Make command succeeded
+#   1 - No Makefile found
+#   * - Exit code from make
+#
+# USAGE:
+#   run-make                   # Run default target
+#   run-make build             # Run 'build' target
+#   run-make test -j4          # Run 'test' with parallel jobs
+#   run-make -h | --help
+#
+# EXAMPLES:
+#   # Run default make target
+#   run-make
+#
+#   # Run specific target
+#   run-make clean
+#
+#   # Build with parallelism
+#   run-make build -j8
+#
+#   # Pass variables to make
+#   run-make install PREFIX=/usr/local
+#
+#   # Check build output
+#   run-make release && cat $RUN_OUT
+#
+# =============================================================================
+set -euo pipefail
+
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+run_make() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "Usage: run-make [target] [args...]"
+        info "  Run make target and save output to RUN_OUT file"
+        return 0
+    fi
+
+    local target="${1:-}"
+    if [[ -z "$RUN_OUT" ]]; then
+        export RUN_OUT="${PROJECT_WORKSPACE:-/tmp}/${USER:-user}.run.out"
+    fi
+
+    if [[ -n "$target" ]]; then
+        shift
+    fi
+
+    if [[ ! -f "Makefile" ]] && [[ ! -f "makefile" ]]; then
+        err "No Makefile found in the current directory."
+        return 1
+    fi
+
+    # Disable -e around the pipeline so PIPESTATUS is read even on failure.
+    set +e
+    if [[ -z "$target" ]]; then
+        info "Running default make target with arguments: $*"
+        make "$@" 2>&1 | tee "$RUN_OUT"
+    else
+        info "Running make target '$target' with arguments: $*"
+        make "$target" "$@" 2>&1 | tee "$RUN_OUT"
+    fi
+
+    local exit_status=${PIPESTATUS[0]}
+    set -e
+    if [[ $exit_status -eq 0 ]]; then
+        info "SUCCESS: Make command executed successfully. Output saved to '$RUN_OUT'."
+    else
+        err "Make command failed with exit code $exit_status. Check '$RUN_OUT' for details."
+    fi
+    return $exit_status
+}
+
+export RUN_OUT
+run_make "$@"

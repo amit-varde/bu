@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/run-cmd
+# =============================================================================
+#
+# DESCRIPTION: Run shell command with output capture to log file
+#   Executes any shell command and captures both stdout and stderr to a log
+#   file while displaying output in the terminal. Generic wrapper for running
+#   commands with automatic output logging.
+#
+# FUNCTIONS:
+#   run_cmd <command> [args...]
+#       Runs the specified command with arguments. Output is tee'd to both
+#       terminal and RUN_OUT file.
+#
+# ARGUMENTS:
+#   command    Command to execute
+#   args...    Arguments passed to the command
+#
+# ENVIRONMENT VARIABLES:
+#   RUN_OUT            Output file path (default: $PROJECT_WORKSPACE/$USER.run.out)
+#   PROJECT_WORKSPACE  Base directory for output files (optional)
+#
+# EXIT CODES:
+#   0 - Command executed successfully
+#   1 - No command specified
+#   * - Exit code from the executed command
+#
+# USAGE:
+#   run-cmd <command> [args...]
+#   run-cmd -h | --help
+#
+# EXAMPLES:
+#   # Run a build command
+#   run-cmd npm run build
+#
+#   # Run with complex arguments
+#   run-cmd docker build -t myimage:latest .
+#
+#   # Capture curl output
+#   run-cmd curl -s https://api.example.com/health
+#
+#   # Review output after command
+#   run-cmd ./deploy.sh && cat $RUN_OUT
+#
+# =============================================================================
+set -euo pipefail
+
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+run_cmd() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" || $# -eq 0 ]]; then
+        info "Usage: run-cmd <command> [args...]"
+        info "  Run any shell command and save output to RUN_OUT file"
+        info ""
+        info "Arguments:"
+        info "  command    Command to execute"
+        info "  args...    Arguments passed to the command"
+        info ""
+        info "Environment:"
+        info "  RUN_OUT    Output file (default: \$PROJECT_WORKSPACE/\$USER.run.out)"
+        info ""
+        info "Examples:"
+        info "  run-cmd npm run build"
+        info "  run-cmd docker build -t myimage:latest ."
+        return 0
+    fi
+
+    local cmd="${1:-}"
+    if [[ -z "$RUN_OUT" ]]; then
+        export RUN_OUT="${PROJECT_WORKSPACE:-/tmp}/${USER:-user}.run.out"
+    fi
+
+    shift
+
+    info "Running command: $cmd $*"
+    # Disable -e around the pipeline so PIPESTATUS is read even on failure.
+    set +e
+    $cmd "$@" 2>&1 | tee "$RUN_OUT"
+    local exit_status=${PIPESTATUS[0]}
+    set -e
+
+    if [[ $exit_status -eq 0 ]]; then
+        info "SUCCESS: Command executed successfully. Output saved to '$RUN_OUT'."
+    else
+        err "Command failed with exit code $exit_status. Check '$RUN_OUT' for details."
+    fi
+    return $exit_status
+}
+
+export RUN_OUT
+run_cmd "$@"

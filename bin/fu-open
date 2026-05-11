@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/fu-open
+# =============================================================================
+#
+# DESCRIPTION: Open files with appropriate application by extension
+#   Opens files with the appropriate application based on file extension.
+#   Provides custom mappings for common development file types while falling
+#   back to system defaults for unrecognized types.
+#
+#   When called without arguments, searches current directory for .code-workspace
+#   files and opens the first one found with VS Code.
+#
+# FUNCTIONS:
+#   open_file [<file> ...]
+#       Opens each specified file with the mapped application or system default.
+#       If no files specified, searches for and opens .code-workspace file.
+#
+#   fname <path>
+#       Get the full real path of a file or directory (using realpath if available,
+#       otherwise falls back to manual path resolution).
+#
+#   dname <path>
+#       Get the directory name of a file (the parent directory path).
+#
+# ARGUMENTS:
+#   file    One or more files to open (optional)
+#
+# FILE TYPE MAPPINGS:
+#   .code-workspace         Visual Studio Code
+#   .txt                    Sublime Text
+#   .md                     Markdown Editor
+#   .alias, .bashrc, .zshrc Visual Studio Code
+#   (other)                 System default application
+#
+# PREREQUISITES:
+#   - macOS or Linux
+#   - Mapped applications installed (VS Code, Sublime Text, Markdown Editor)
+#   - Linux: xdg-open available (standard on most Linux distributions)
+#
+# EXIT CODES:
+#   0 - Success
+#   1 - No workspace file found (when called without arguments)
+#
+# USAGE:
+#   open-file <file> [file ...]
+#   open-file                (searches for and opens .code-workspace)
+#   open-file -h | --help
+#
+# EXAMPLES:
+#   # Open a workspace file in current directory
+#   open-file
+#
+#   # Open specific files
+#   open-file project.code-workspace README.md notes.txt
+#
+#   # Open all markdown files in directory
+#   open-file *.md
+#
+#   # Open configuration file
+#   open-file ~/.zshrc
+#
+#   # Get real path of a file
+#   fname ~/work/my-project
+#
+#   # Get directory containing a file
+#   dname ~/.zshrc
+#
+# =============================================================================
+set -euo pipefail
+
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+# Detect OS and set open command
+_open_command() {
+    if [[ "$OSTYPE" == "darwin"* ]]; then
+        echo "open"
+    elif command -v xdg-open &>/dev/null; then
+        echo "xdg-open"
+    else
+        err "No file opener command found (tried 'open' for macOS, 'xdg-open' for Linux)"
+        return 1
+    fi
+}
+
+# Open file with application based on extension
+_open_with_app() {
+    local file="$1"
+    local open_cmd
+    open_cmd=$(_open_command) || return 1
+
+    case "$file" in
+        *.code-workspace)
+            if [[ "$open_cmd" == "open" ]]; then
+                open -a "Visual Studio Code.app" "$file"
+            else
+                xdg-open "$file"
+            fi
+            ;;
+        *.txt)
+            if [[ "$open_cmd" == "open" ]]; then
+                open -a "Sublime Text.app" "$file"
+            else
+                xdg-open "$file"
+            fi
+            ;;
+        *.md)
+            if [[ "$open_cmd" == "open" ]]; then
+                open -a "Markdown Editor.app" "$file"
+            else
+                xdg-open "$file"
+            fi
+            ;;
+        .alias|.bashrc|.zshrc)
+            if [[ "$open_cmd" == "open" ]]; then
+                open -a "Visual Studio Code.app" "$file"
+            else
+                xdg-open "$file"
+            fi
+            ;;
+        *)
+            $open_cmd "$file"
+            ;;
+    esac
+}
+
+# Search for workspace file in specified directory
+_find_workspace() {
+    local dir="${1:-.}"
+    local ws_file
+    ws_file=$(find "$dir" -maxdepth 1 -name "*.code-workspace" -print -quit 2>/dev/null)
+
+    if [[ -n "$ws_file" ]]; then
+        echo "$ws_file"
+        return 0
+    fi
+    return 1
+}
+
+# Get the full real path of a file/directory (with fallback for systems without realpath)
+fname() {
+    local target="$1"
+    if command -v realpath &>/dev/null; then
+        realpath "$target"
+    else
+        # Fallback: manual implementation using cd and pwd
+        if [[ -d "$target" ]]; then
+            (cd "$target" && pwd)
+        else
+            (cd "$(dirname "$target")" && echo "$(pwd)/$(basename "$target")")
+        fi
+    fi
+}
+
+# Get directory name of a file (with realpath fallback support)
+dname() {
+    local target="$1"
+    if [[ -z "$target" ]]; then
+        err "dname: argument required"
+        return 1
+    fi
+    dirname "$(fname "$target")"
+}
+
+open_file() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "Usage: open-file [<file> ...]"
+        info "  Open files with appropriate application based on extension"
+        info "  If no files specified, searches for and opens .code-workspace file"
+        info ""
+        info "File Type Mappings:"
+        info "  .code-workspace         → Visual Studio Code"
+        info "  .txt                    → Sublime Text"
+        info "  .md                     → Markdown Editor"
+        info "  .alias, .bashrc, .zshrc → Visual Studio Code"
+        info "  (other)                 → System default application"
+        return 0
+    fi
+
+    # If no arguments, search for workspace file in current directory
+    if [[ $# -eq 0 ]]; then
+        if ws_file=$(_find_workspace); then
+            info "Opening VS Code workspace: $ws_file"
+            _open_with_app "$ws_file"
+            return 0
+        else
+            warn "No .code-workspace file found in $(pwd)"
+            return 1
+        fi
+    fi
+
+    # Open each specified file
+    for file in "$@"; do
+        _open_with_app "$file"
+    done
+}
+
+open_file "$@"
+
+

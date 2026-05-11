@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+# -----------------------------------------------------------------------------
+# Command: gh-clone-all-repos
+# Description: Scan GitHub repos and compare with local workspace
+# Reuses _fetch_github_repos() from gh-status
+# -----------------------------------------------------------------------------
+set -euo pipefail
+
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+source "$SCRIPT_DIR/gh-status"
+
+gh_clone_all_repos() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "Usage: gh-clone-all-repos [work_dir] [org]"
+        info "  Scan GitHub repos and compare with local workspace"
+        info "  work_dir: Local workspace directory (default: \$WORK or ~/work)"
+        info "  org: GitHub organization to filter"
+        info "       (default: \$BU_ENV_GITHUB_ORG if set, else all accessible)"
+        info ""
+        info "Examples:"
+        info "  gh-clone-all-repos                 # Use \$BU_ENV_GITHUB_ORG or all repos"
+        info "  gh-clone-all-repos ~/work myorg    # Scan a specific org"
+        return 0
+    fi
+
+    set +x +v 2>/dev/null
+
+    local work_dir="${1:-${WORK:-${HOME}/work}}"
+    local target_org="${2:-${BU_ENV_GITHUB_ORG:-}}"
+    local target_org_source=""
+    if [[ -n "${2:-}" ]]; then
+        target_org_source="argument"
+    elif [[ -n "${BU_ENV_GITHUB_ORG:-}" ]]; then
+        target_org_source="\$BU_ENV_GITHUB_ORG"
+    fi
+
+    info "GitHub Repository Scanner"
+    info "Work directory: $work_dir"
+    if [[ -n "$target_org" ]]; then
+        info "Filtering by organization: $target_org (from $target_org_source)"
+    fi
+
+    if ! command -v gh &>/dev/null; then
+        err "GitHub CLI (gh) is not installed."
+        info "Install it with: brew install gh"
+        return 1
+    fi
+
+    if ! gh auth status &>/dev/null; then
+        err "Not authenticated with GitHub CLI."
+        info "Run: gh auth login"
+        return 1
+    fi
+
+    local username
+    username=$(gh api user -q .login)
+    info "GitHub username: $username"
+
+    local temp_all_repos
+    local temp_missing_repos
+    temp_all_repos=$(mktemp)
+    temp_missing_repos=$(mktemp)
+    trap 'rm -f ${temp_all_repos} ${temp_missing_repos}' RETURN
+
+    # Use the new function to fetch repos
+    temp_all_repos=$(_fetch_github_repos "$target_org" "$temp_all_repos")
+
+    local total_repos
+    total_repos=$(wc -l < "${temp_all_repos}" | tr -d ' ')
+    info "Found ${total_repos} repositories"
+
+    print
+    print "${COLOR_HEADER}%-50s %-40s %-30s${COLOR_RESET}" "REMOTE REPO" "LOCAL REPO" "LOCAL BRANCH"
+    print "${COLOR_SEPARATOR}%.s-${COLOR_RESET}" {1..120}
+    print
+
+    while IFS='|' read -r repo_name ssh_url; do
+        local repo_basename
+        repo_basename=$(basename "$repo_name")
+        local local_path="${work_dir}/${repo_basename}"
+
+        local org_part="${repo_name%/*}"
+        local repo_part="${repo_name#*/}"
+        local colored_remote="${COLOR_ORG}${org_part}${COLOR_RESET}/${COLOR_REPO}${repo_part}${COLOR_RESET}"
+
+        if [[ -d "$local_path" ]]; then
+            if [[ -d "${local_path}/.git" ]]; then
+                local current_branch
+                current_branch=$(cd "$local_path" && git branch --show-current 2>/dev/null || echo "detached")
+
+                local colored_path="${COLOR_PATH}~/${local_path#$HOME/}${COLOR_RESET}"
+                local colored_branch
+
+                if [[ "$current_branch" == "main" || "$current_branch" == "master" ]]; then
+                    colored_branch="${COLOR_MAIN}${current_branch}${COLOR_RESET}"
+                elif [[ "$current_branch" == "detached" ]]; then
+                    colored_branch="${COLOR_MISSING}${current_branch}${COLOR_RESET}"
+                elif [[ "$current_branch" =~ ^(feature|dev|develop) ]]; then
+                    colored_branch="${COLOR_FEATURE}${current_branch}${COLOR_RESET}"
+                else
+                    colored_branch="${COLOR_BRANCH}${current_branch}${COLOR_RESET}"
+                fi
+
+                print "%-68s %-58s %-48s" "$colored_remote" "$colored_path" "$colored_branch"
+            else
+                local colored_path="${COLOR_PATH}~/${local_path#$HOME/}${COLOR_RESET}"
+                print "%-68s %-58s ${COLOR_MISSING}%-30s${COLOR_RESET}" "$colored_remote" "$colored_path" "NOT A GIT REPO"
+            fi
+        else
+            print "%-68s ${COLOR_MISSING}%-40s${COLOR_RESET} ${COLOR_SEPARATOR}%-30s${COLOR_RESET}" "$colored_remote" "MISSING" "-"
+            print "${repo_name}|${ssh_url}" >> "${temp_missing_repos}"
+        fi
+    done < "${temp_all_repos}"
+
+    print
+    print "${COLOR_SEPARATOR}%.s-${COLOR_RESET}" {1..120}
+    print
+
+    if [[ -s "${temp_missing_repos}" ]]; then
+        local missing_count
+        missing_count=$(wc -l < "${temp_missing_repos}" | tr -d ' ')
+        warn "Found ${missing_count} missing repositories"
+
+        info "Missing repositories:"
+        local i=1
+        while IFS='|' read -r repo_name ssh_url; do
+            print "  ${i}. ${repo_name}"
+            ((i++))
+        done < "${temp_missing_repos}"
+
+        print
+        read -p "Do you want to clone missing repositories? [N=No (default) | Y=Yes (All) | S=Selective]: " -n 1 -r
+        print
+
+        if [[ $REPLY =~ ^[Yy]$ ]]; then
+            info "Cloning all missing repositories..."
+
+            while IFS='|' read -r repo_name ssh_url; do
+                repo_basename=$(basename "$repo_name")
+                local_path="${work_dir}/${repo_basename}"
+
+                info "Cloning ${repo_name} to ${local_path}..."
+
+                if gh repo clone "$repo_name" "$local_path" -- --recurse-submodules; then
+                    info "✓ Successfully cloned ${repo_name}"
+                else
+                    err "✗ Failed to clone ${repo_name}"
+                fi
+            done < "${temp_missing_repos}"
+
+            info "Done cloning repositories!"
+
+        elif [[ $REPLY =~ ^[Ss]$ ]]; then
+            info "Selective cloning mode"
+
+            local repo_num=1
+            local total_cloned=0
+            local total_skipped=0
+
+            while IFS='|' read -r repo_name ssh_url; do
+                repo_basename=$(basename "$repo_name")
+                local_path="${work_dir}/${repo_basename}"
+
+                print "[${repo_num}/${missing_count}] ${repo_name}"
+                read -p "Clone this repository? [y/N]: " -n 1 -r
+                print
+
+                if [[ $REPLY =~ ^[Yy]$ ]]; then
+                    info "Cloning ${repo_name} to ${local_path}..."
+
+                    if gh repo clone "$repo_name" "$local_path" -- --recurse-submodules; then
+                        info "✓ Successfully cloned ${repo_name}"
+                        ((total_cloned++))
+                    else
+                        err "✗ Failed to clone ${repo_name}"
+                    fi
+                else
+                    warn "Skipped ${repo_name}"
+                    ((total_skipped++))
+                fi
+
+                ((repo_num++))
+            done < "${temp_missing_repos}"
+
+            info "Cloning summary: ${total_cloned} cloned, ${total_skipped} skipped"
+
+        else
+            warn "Skipping clone operation."
+        fi
+    else
+        info "All repositories are present locally!"
+    fi
+
+    return 0
+}
+
+gh_clone_all_repos "$@"

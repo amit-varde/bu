@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/git-add-submodule
+# =============================================================================
+#
+# DESCRIPTION: Add a git submodule with standard naming
+#   Adds a git submodule using a <prefix>-<name> -> libs/<name> convention.
+#   Repositories listed in $BU_ENV_DOCS_SUBMODULES are placed under docs/
+#   instead of libs/. Nested submodules are disabled to avoid recursive
+#   dependency issues.
+#
+# FUNCTIONS:
+#   git_add_submodule <repo-url>
+#       Adds the specified repository as a submodule. Extracts the target path
+#       from the repo name (e.g., lib-utils -> libs/utils). Updates existing
+#       submodules if already present.
+#
+# ARGUMENTS:
+#   repo-url    Full URL to the repository (e.g., git@github.com:org/lib-foo.git)
+#               Repository name must be in <prefix>-<name> format
+#
+# PATH CONVENTIONS:
+#   - <repo> in $BU_ENV_DOCS_SUBMODULES   -> docs/<name>
+#   - <prefix>-<name>                     -> libs/<name>
+#
+# EXIT CODES:
+#   0 - Success
+#   1 - Invalid args, not in git repo, or operation failed
+#
+# USAGE:
+#   git-add-submodule <repo-url>
+#   git-add-submodule -h | --help
+#
+# EXAMPLES:
+#   # Add a library submodule
+#   git-add-submodule git@github.com:<org>/lib-utils.git
+#   # Result: libs/utils/
+#
+#   # Add a documentation submodule (must be listed in BU_ENV_DOCS_SUBMODULES)
+#   git-add-submodule git@github.com:<org>/docs-guides.git
+#   # Result: docs/guides/
+#
+#   # Update existing submodule
+#   git-add-submodule git@github.com:<org>/lib-foo.git
+#   # If libs/foo exists, updates it instead of re-adding
+#
+# =============================================================================
+set -euo pipefail
+
+# Source common libraries
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+git_add_submodule() {
+    local usage="Usage: git-add-submodule <repo-url>"
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "$usage"
+        info "  Adds submodule to ./libs/<bar> where repo is <foo>-<bar>.git"
+        info "  Nested submodules are explicitly disabled."
+        return 0
+    fi
+
+    if [[ $# -ne 1 ]]; then
+        err "$usage"
+        return 1
+    fi
+
+    local repo_url="$1"
+
+    # Extract <bar> from <foo>-<bar>.git
+    local repo_name
+    repo_name=$(basename "$repo_url" .git)
+    if [[ "$repo_name" != *-* ]]; then
+        err "Repo name must be in <foo>-<bar>.git format."
+        return 1
+    fi
+    local bar="${repo_name#*-}"
+
+    # Determine repository root (absolute path)
+    local repo_root
+    repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || {
+        err "Not inside a git repository; cannot determine repo root."
+        return 1
+    }
+
+    # Repos listed in BU_ENV_DOCS_SUBMODULES go under docs/; everything else
+    # goes under libs/. The array is set in $BU/.env.<env>.
+    local submodule_path="libs/$bar"
+    local _doc
+    for _doc in "${BU_ENV_DOCS_SUBMODULES[@]:-}"; do
+        if [[ "$repo_name" == "$_doc" ]]; then
+            submodule_path="docs/$bar"
+            break
+        fi
+    done
+    unset _doc
+
+    # Check if submodule already exists
+    local existing_path=""
+    while IFS=' ' read -r _ cfg_path; do
+        if [[ "$cfg_path" == "$submodule_path" ]]; then
+            existing_path="$cfg_path"
+            break
+        fi
+    done < <(git config --file "$repo_root/.gitmodules" --get-regexp '^submodule\..*\.path$' 2>/dev/null || true)
+
+    if [[ -n "$existing_path" ]]; then
+        info "Submodule already exists at $submodule_path. Updating (non-recursive)."
+        if ! git submodule update --init "$submodule_path"; then
+            err "Failed to update existing submodule at $submodule_path."
+            return 1
+        fi
+        info "Existing submodule updated successfully: $submodule_path"
+        return 0
+    fi
+
+    # If path exists in index as regular files, remove it
+    if git ls-files --stage "$submodule_path" | grep -q .; then
+        info "Path '$submodule_path' exists in index. Removing to prepare for submodule."
+        if ! git rm -rf --cached "$submodule_path"; then
+            err "Failed to remove '$submodule_path' from git index."
+            return 1
+        fi
+    fi
+
+    # Ensure parent directory exists under the repo root
+    local parent_dir
+    parent_dir=$(dirname "$submodule_path")
+    if [[ "$parent_dir" != "." && ! -d "$repo_root/$parent_dir" ]]; then
+        info "Creating parent directory: $repo_root/$parent_dir"
+        if ! mkdir -p "$repo_root/$parent_dir"; then
+            err "Failed to create parent directory: $repo_root/$parent_dir"
+            return 1
+        fi
+    fi
+
+    info "Adding submodule: $repo_url -> $submodule_path"
+    if ! git submodule add "$repo_url" "$submodule_path"; then
+        err "Failed to add submodule."
+        return 1
+    fi
+
+    # Disable nested submodule updates for this submodule
+    git config submodule."$submodule_path".update none
+
+    info "Initializing submodule (non-recursive): $submodule_path"
+    if ! git submodule update --init "$submodule_path"; then
+        err "Failed to initialize submodule."
+        return 1
+    fi
+
+    info "Submodule added successfully (nested submodules disabled): $submodule_path"
+}
+
+# Entry point
+git_add_submodule "$@"

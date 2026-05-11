@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/git-move-tag
+# =============================================================================
+#
+# DESCRIPTION: Move an existing tag to a different commit
+#   Moves an existing git tag to a different commit. Deletes the tag locally
+#   and remotely, then recreates it at the specified commit and pushes to
+#   origin. Useful for correcting tags that were placed on the wrong commit.
+#
+# FUNCTIONS:
+#   git_move_tag <tagname> <commit>
+#       Removes the existing tag locally and from remote, creates a new
+#       lightweight tag at the specified commit, and pushes to origin.
+#
+# ARGUMENTS:
+#   tagname    Name of the tag to move
+#   commit     Target commit hash, branch, or reference
+#
+# EXIT CODES:
+#   0 - Success
+#   1 - Missing arguments
+#   2 - Failed to create tag at new commit
+#   3 - Failed to push tag to remote
+#
+# USAGE:
+#   git-move-tag <tagname> <commit>
+#   git-move-tag -h | --help
+#
+# EXAMPLES:
+#   # Move tag to a specific commit
+#   git-move-tag v1.0.0 abc123f
+#
+#   # Move tag to current HEAD
+#   git-move-tag v1.0.0 HEAD
+#
+#   # Move tag to a branch tip
+#   git-move-tag v1.0.0 main
+#
+#   # Move tag back one commit
+#   git-move-tag v1.0.0 HEAD~1
+#
+# NOTES:
+#   - This is a destructive operation - the old tag reference is lost
+#   - Other users will need to re-fetch tags: git fetch --tags --force
+#
+# =============================================================================
+set -euo pipefail
+
+# Source common libraries
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+git_move_tag() {
+    local usage="Usage: git-move-tag <tagname> <commit>"
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        info "$usage"
+        info "  Moves an existing tag to a different commit"
+        info "  Updates both local and remote repositories"
+        return 0
+    fi
+
+    if [[ $# -lt 2 ]]; then
+        err "$usage"
+        return 1
+    fi
+
+    local TAG="$1"
+    local COMMIT="$2"
+
+    # Delete local tag if exists
+    info "Removing local tag: $TAG"
+    git tag -d "$TAG" >/dev/null 2>&1 || true
+
+    # Create new tag at commit
+    info "Creating tag $TAG at commit $COMMIT"
+    if ! git tag "$TAG" "$COMMIT"; then
+        err "Failed to create tag $TAG at commit $COMMIT"
+        return 2
+    fi
+
+    # Remove old tag from remote
+    info "Removing tag $TAG from remote"
+    git push origin :refs/tags/"$TAG" >/dev/null 2>&1 || true
+
+    # Push updated tag
+    info "Pushing updated tag $TAG to remote"
+    if ! git push origin "$TAG"; then
+        err "Failed to push tag $TAG to remote"
+        return 3
+    fi
+
+    info "Successfully moved tag $TAG to commit $COMMIT"
+    return 0
+}
+
+# Entry point
+git_move_tag "$@"

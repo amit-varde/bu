@@ -1,0 +1,332 @@
+#!/usr/bin/env bash
+# =============================================================================
+# File:        bin/pypi-setup-project
+# =============================================================================
+#
+# DESCRIPTION: Create PyPI packaging files (pyproject.toml, setup.py)
+#   Unified tool for creating PyPI-compliant project files. Generates
+#   pyproject.toml, setup.py, MANIFEST.in, LICENSE, and package __init__.py
+#   with sensible defaults (Python >=3.10, Proprietary license). Organization-specific
+#   metadata (author, contact, homepage) is sourced from BU_ENV_* environment
+#   variables defined in the active .env.<env> configuration.
+#
+# SUBCOMMANDS:
+#   all [git_root] [project_name]
+#       Creates all PyPI-compliant files in one operation. Calls each individual
+#       subcommand and also creates the LICENSE file.
+#
+#   pyproject [git_root] [project_name]
+#       Creates pyproject.toml with modern Python packaging configuration
+#       including build system, project metadata, and tool configurations.
+#
+#   setup [git_root]
+#       Creates minimal setup.py that delegates to pyproject.toml.
+#
+#   manifest [git_root]
+#       Creates MANIFEST.in for source distribution packaging.
+#
+#   package [git_root] [project_name]
+#       Creates src/<package_name>/__init__.py with version and metadata.
+#
+# ARGUMENTS:
+#   git_root       Project root directory (default: current directory)
+#   project_name   Project name (default: directory name)
+#
+# FILES CREATED:
+#   pyproject.toml    Modern Python build configuration
+#   setup.py          Minimal setuptools compatibility
+#   MANIFEST.in       Source distribution manifest
+#   LICENSE           Proprietary license (via environment-specific tool)
+#   src/<pkg>/__init__.py  Package initialization
+#
+# EXIT CODES:
+#   0 - Success (existing files are skipped)
+#   1 - Unknown command or failed operation
+#
+# USAGE:
+#   pypi-setup-project all [git_root] [name]
+#   pypi-setup-project pyproject [git_root] [name]
+#   pypi-setup-project setup [git_root]
+#   pypi-setup-project manifest [git_root]
+#   pypi-setup-project package [git_root] [name]
+#   pypi-setup-project -h | --help
+#
+# EXAMPLES:
+#   # Create all files in current directory
+#   pypi-setup-project all
+#
+#   # Create all files for specific project
+#   pypi-setup-project all . my-project
+#
+#   # Create only pyproject.toml
+#   pypi-setup-project pyproject
+#
+#   # Create package structure
+#   pypi-setup-project package . my-project
+#
+# =============================================================================
+set -euo pipefail
+
+: "${BU:=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)}"
+source "$BU/lib/init-logging.bash"
+SCRIPT_DIR=$(get_script_dir "${BASH_SOURCE[0]}" "${ZSH_VERSION:-}")
+
+# -----------------------------------------------------------------------------
+# Subcommand: pyproject - Create pyproject.toml
+# -----------------------------------------------------------------------------
+_create_pyproject_toml() {
+    local git_root="${1:-.}"
+    local project_name="${2:-}"
+
+    if [[ -z "$project_name" ]]; then
+        project_name=$(basename "$(cd "$git_root" && pwd)")
+    fi
+
+    if [[ -f "$git_root/pyproject.toml" ]]; then
+        warn "pyproject.toml already exists, skipping"
+        return 0
+    fi
+
+    info "Creating pyproject.toml for: $project_name"
+
+    cat > "$git_root/pyproject.toml" << EOF
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "$project_name"
+version = "0.1.0"
+description = "A Python project from $BU_ENV_NAME"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "Proprietary"}
+authors = [
+    {name = "$BU_ENV_NAME", email = "$BU_ENV_CONTACT"}
+]
+keywords = ["development", "utilities"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: Other/Proprietary License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: OS Independent",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "black>=22.0",
+    "flake8>=4.0",
+    "mypy>=0.950",
+    "twine>=3.4",
+    "build>=0.8",
+]
+
+[project.urls]
+Homepage = "https://github.com/$BU_ENV_GITHUB_ORG/$project_name"
+Documentation = "https://github.com/$BU_ENV_GITHUB_ORG/$project_name#readme"
+Repository = "https://github.com/$BU_ENV_GITHUB_ORG/$project_name"
+Issues = "https://github.com/$BU_ENV_GITHUB_ORG/$project_name/issues"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.black]
+line-length = 100
+target-version = ['py310', 'py311', 'py312', 'py313']
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_configs = true
+ignore_missing_imports = true
+EOF
+
+    info "Created pyproject.toml with Python >=3.10 requirement and Proprietary license"
+}
+
+# -----------------------------------------------------------------------------
+# Subcommand: setup - Create setup.py
+# -----------------------------------------------------------------------------
+_create_setup_py() {
+    local git_root="${1:-.}"
+
+    if [[ -f "$git_root/setup.py" ]]; then
+        warn "setup.py already exists, skipping"
+        return 0
+    fi
+
+    info "Creating setup.py..."
+
+    cat > "$git_root/setup.py" << 'EOF'
+"""
+Minimal setup.py for setuptools integration.
+Configuration is managed in pyproject.toml.
+"""
+from setuptools import setup
+
+setup()
+EOF
+
+    info "Created setup.py"
+}
+
+# -----------------------------------------------------------------------------
+# Subcommand: manifest - Create MANIFEST.in
+# -----------------------------------------------------------------------------
+_create_manifest() {
+    local git_root="${1:-.}"
+
+    if [[ -f "$git_root/MANIFEST.in" ]]; then
+        warn "MANIFEST.in already exists, skipping"
+        return 0
+    fi
+
+    info "Creating MANIFEST.in..."
+
+    cat > "$git_root/MANIFEST.in" << 'EOF'
+include README.md
+include LICENSE
+include requirements.txt
+include pyproject.toml
+recursive-include src *.py
+recursive-include config *
+recursive-exclude * __pycache__
+recursive-exclude * *.pyc
+EOF
+
+    info "Created MANIFEST.in"
+}
+
+# -----------------------------------------------------------------------------
+# Subcommand: package - Create package __init__.py
+# -----------------------------------------------------------------------------
+_create_package_init() {
+    local git_root="${1:-.}"
+    local project_name="${2:-}"
+
+    if [[ -z "$project_name" ]]; then
+        project_name=$(basename "$(cd "$git_root" && pwd)")
+    fi
+
+    local package_name
+    package_name=$(echo "$project_name" | tr '-' '_')
+
+    local package_dir="$git_root/src/$package_name"
+
+    if [[ -f "$package_dir/__init__.py" ]]; then
+        warn "Package __init__.py already exists at $package_dir/__init__.py, skipping"
+        return 0
+    fi
+
+    info "Creating package structure: $package_name"
+    mkdir -p "$package_dir" || { err "Failed to create package directory"; return 1; }
+
+    cat > "$package_dir/__init__.py" << EOF
+"""
+$package_name
+
+A Python package from $BU_ENV_NAME.
+"""
+
+__version__ = "0.1.0"
+__author__ = "$BU_ENV_NAME"
+__email__ = "$BU_ENV_CONTACT"
+__license__ = "Proprietary"
+
+__all__ = ["__version__", "__author__", "__email__", "__license__"]
+EOF
+
+    info "Created package structure for: $package_name"
+}
+
+# -----------------------------------------------------------------------------
+# Subcommand: all - Create all PyPI files
+# -----------------------------------------------------------------------------
+_create_all() {
+    local git_root="${1:-.}"
+    local project_name="${2:-}"
+
+    if [[ -z "$project_name" ]]; then
+        project_name=$(basename "$(cd "$git_root" && pwd)")
+    fi
+
+    info "Creating PyPI compliance files for: $project_name"
+
+    _create_pyproject_toml "$git_root" "$project_name"
+    _create_setup_py "$git_root"
+    _create_manifest "$git_root"
+    _create_package_init "$git_root" "$project_name"
+    # LICENSE generation is intentionally not handled here. The repo root
+    # ships a top-level LICENSE; per-project license generation is
+    # out of scope for this scaffolder.
+
+    info "PyPI compliance files created successfully"
+}
+
+# -----------------------------------------------------------------------------
+# Main: Show usage or dispatch to subcommand
+# -----------------------------------------------------------------------------
+_show_usage() {
+    info "Usage: pypi-setup-project <command> [options]"
+    info ""
+    info "Commands:"
+    info "  all [git_root] [project_name]     Create all PyPI-compliant files"
+    info "  pyproject [git_root] [name]       Create pyproject.toml"
+    info "  setup [git_root]                  Create minimal setup.py"
+    info "  manifest [git_root]               Create MANIFEST.in"
+    info "  package [git_root] [name]         Create package __init__.py"
+    info ""
+    info "Options:"
+    info "  git_root      Root directory of the project (default: current directory)"
+    info "  project_name  Name of the project (default: directory name)"
+    info ""
+    info "Examples:"
+    info "  pypi-setup-project all                    # Create all files in current dir"
+    info "  pypi-setup-project all . my-project       # Create all files for 'my-project'"
+    info "  pypi-setup-project pyproject . my-pkg     # Create only pyproject.toml"
+}
+
+pypi_setup_project() {
+    local command="${1:-}"
+
+    if [[ -z "$command" || "$command" == "-h" || "$command" == "--help" ]]; then
+        _show_usage
+        return 0
+    fi
+
+    shift
+
+    case "$command" in
+        all)
+            _create_all "$@"
+            ;;
+        pyproject)
+            _create_pyproject_toml "$@"
+            ;;
+        setup)
+            _create_setup_py "$@"
+            ;;
+        manifest)
+            _create_manifest "$@"
+            ;;
+        package)
+            _create_package_init "$@"
+            ;;
+        *)
+            err "Unknown command: $command"
+            _show_usage
+            return 1
+            ;;
+    esac
+}
+
+pypi_setup_project "$@"
