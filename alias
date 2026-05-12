@@ -21,6 +21,8 @@ alias bckup='f(){ out="backup-$1-$(date +%Y-%m-%d-%H-%M-%S).tar.gz"; shift; tar 
 alias pbps='pbpaste'                                                   # Paste from clipboard
 
 # Reload shell config (detects current shell and sources appropriate config file)
+# In zsh, defining a function with the same name as an alias is a parse error.
+unalias so 2>/dev/null
 so() {
   case "$SHELL" in
     */zsh)   source ~/.zshrc ;;
@@ -56,6 +58,25 @@ alias m='more'                                                         # View fi
 # FILE & DIRECTORY OPS - Path resolution and file opening
 # =============================================================================
 alias o='fu-open'                                                        # Open files with default application
+
+# Additional navigation and shell helpers merged from shared env aliases
+alias ...='cd ../..'
+alias fname='sh -c '\''echo "$(cd .. && pwd)/$1"'\'' --'
+alias grep='grep --color=auto'
+alias fgrep='fgrep --color=auto'
+alias egrep='egrep --color=auto'
+alias diff='diff --color=auto'
+alias tree='tree -C'
+
+trash() {
+  mv "$@" ~/.Trash/
+}
+
+# Path shortcuts from shared env aliases.
+alias dl='cd "$DL"; pwd'
+alias doc='cd "$DOCS"; pwd'
+alias data='cd "$WORK"/data; pwd'
+alias ll='ls -lart'
 
 # =============================================================================
 # APPLICATION SHORTCUTS - Quick launch applications - work on macs ons
