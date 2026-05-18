@@ -147,10 +147,7 @@ go_project() {
         info "Skipping VS Code open: no .code-workspace file found for $project_name"
     fi
 
-    # Update prompt if in VSCode
-    if [[ "$TERM_PROGRAM" == "vscode" ]]; then
-        change_prompt
-    fi
+    change_prompt
 
     success "Switched to project: $PROJECT_NAME at $PROJECT_WORKSPACE"
     return 0

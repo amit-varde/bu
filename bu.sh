@@ -512,4 +512,4 @@ bu() {
 # -----------------------------------------------------------------------------
 # Shell functions that modify shell state (cannot be standalone executables)
 # -----------------------------------------------------------------------------
-echo "BU loaded. Run 'bu help' for commands."
+#echo "BU loaded. Run 'bu help' for commands."
