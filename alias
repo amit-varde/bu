@@ -21,6 +21,8 @@ alias bckup='f(){ out="backup-$1-$(date +%Y-%m-%d-%H-%M-%S).tar.gz"; shift; tar 
 alias pbps='pbpaste'                                                   # Paste from clipboard
 
 # Reload shell config (detects current shell and sources appropriate config file)
+# Drop a pre-existing `so` alias (e.g. from ~/.zshrc) so zsh can define this function.
+unalias so 2>/dev/null || true
 so() {
   case "$SHELL" in
     */zsh)   source ~/.zshrc ;;
